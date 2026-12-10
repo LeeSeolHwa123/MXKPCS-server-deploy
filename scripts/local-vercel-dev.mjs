@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseCurlResponse, forwardedResponseHeaders } from "./local-vercel-response.mjs";
 
 const projectRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"..");
 const host="127.0.0.1";
@@ -34,6 +35,7 @@ function runVercelCurl(request,response){
     vercelCli,"curl",`${requestUrl.pathname}${requestUrl.search}`,
     "--deployment",deployment,"--yes","--",
     "--silent","--show-error","--request",method,
+    "--dump-header","-",
     "--header","Accept: application/json",
   ];
   if(!["GET","HEAD"].includes(method)){
@@ -58,18 +60,17 @@ function runVercelCurl(request,response){
   });
   child.on("close",code=>{
     if(response.writableEnded) return;
-    const body=Buffer.concat(stdout).toString("utf8").trim();
     if(code!==0){
       const detail=Buffer.concat(stderr).toString("utf8").trim().split(/\r?\n/).slice(-1)[0]||`exit ${code}`;
       sendJson(response,502,{ok:false,error:`Local API bridge failed: ${detail}`});
       return;
     }
     try{
-      JSON.parse(body);
-      response.writeHead(200,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store, max-age=0"});
-      response.end(body);
-    }catch{
-      sendJson(response,502,{ok:false,error:"Local API bridge received a non-JSON response"});
+      const remote=parseCurlResponse(Buffer.concat(stdout));
+      response.writeHead(remote.status,forwardedResponseHeaders(remote.headers,remote.body,method));
+      response.end(method==="HEAD"?undefined:remote.body);
+    }catch(error){
+      sendJson(response,502,{ok:false,error:`Local API bridge could not parse the upstream response: ${error.message}`});
     }
   });
 

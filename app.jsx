@@ -6135,7 +6135,10 @@ function PrecisionDetailPanel({selected, lang, card, inp, updatePrecisionOverrid
   const sourceFileName=storedFiles.source?.name||String(selected.sourceFileName||"").trim();
   const hasPrecisionReportPdf=!!storedFiles.report?.id;
   const hasSourceFile=!!storedFiles.source?.id;
-  const canUploadSourceFile=isRequested && !fileBusy && !fileMetadataLoading;
+  // The source file is uploaded when the XRF measurement is registered. In the
+  // precision screen it is read-only once found; upload is only a recovery path
+  // for legacy measurements or a failed source-file upload.
+  const canUploadSourceFile=isRequested && !hasSourceFile && !fileBusy && !fileMetadataLoading;
   const canUploadPrecisionPdf=isRequested && hasSourceFile && !fileBusy;
   const canEditPrecisionResult=isRequested && hasPrecisionReportPdf && !fileBusy;
   const derivedResult=derivePrecisionResult(targets,selected.precision,elementResults);
@@ -6289,7 +6292,10 @@ function PrecisionDetailPanel({selected, lang, card, inp, updatePrecisionOverrid
         </div>
 
         <div style={{display:"grid",gridTemplateColumns:"minmax(0,1fr) minmax(0,1fr)",gap:10,marginBottom:12,minWidth:0}}>
-          <div style={{fontSize:11,color:C.text2,fontWeight:600,minWidth:0,overflow:"hidden"}}>XRF 원본 파일<label style={filePickStyle(canUploadSourceFile)}><span aria-hidden="true"/><span style={{textAlign:"center"}}>파일 선택</span><UploadArrow/><input type="file" accept=".xlsx,.xlsm,.xls,.csv,.json,.pdf" disabled={!canUploadSourceFile} onChange={e=>{const file=e.target.files?.[0];if(file&&canUploadSourceFile) void handleFileUpload("source",file);e.target.value="";}} style={{display:"none"}}/></label><div title={sourceFileName||""} style={fileNameStyle(hasSourceFile)}>{hasSourceFile?<a href={storedFiles.source.webUrl||undefined} target="_blank" rel="noopener noreferrer" style={{color:C.text2}}>{sourceFileName}</a>:(sourceFileName?`${sourceFileName} · 원본 파일 재업로드 필요`:(!isRequested?"인계 완료 후 선택 가능":"업로드된 파일 없음"))}</div></div>
+          <div style={{fontSize:11,color:C.text2,fontWeight:600,minWidth:0,overflow:"hidden"}}>XRF 원본 파일{hasSourceFile
+            ? <a href={storedFiles.source.webUrl||undefined} target="_blank" rel="noopener noreferrer" style={{...filePickStyle(true),textDecoration:"none"}}><span aria-hidden="true"/><span style={{textAlign:"center"}}>기존 원본 열기</span><span aria-hidden="true" style={{fontSize:15,textAlign:"center"}}>↗</span></a>
+            : <label style={filePickStyle(canUploadSourceFile)}><span aria-hidden="true"/><span style={{textAlign:"center"}}>누락 원본 등록</span><UploadArrow/><input type="file" accept=".xlsx,.xlsm,.xls,.csv,.json,.pdf" disabled={!canUploadSourceFile} onChange={e=>{const file=e.target.files?.[0];if(file&&canUploadSourceFile) void handleFileUpload("source",file);e.target.value="";}} style={{display:"none"}}/></label>}
+            <div title={sourceFileName||""} style={fileNameStyle(hasSourceFile)}>{hasSourceFile?sourceFileName:(sourceFileName?`${sourceFileName} · 저장 파일이 없어 복구 필요`:(!isRequested?"인계 완료 후 누락 파일 등록 가능":"저장된 원본 파일 없음"))}</div></div>
           <div style={{fontSize:11,color:C.text2,fontWeight:600,minWidth:0,overflow:"hidden"}}>정밀분석 성적서 PDF<label style={filePickStyle(canUploadPrecisionPdf)}><span aria-hidden="true"/><span style={{textAlign:"center"}}>PDF 선택</span><UploadArrow/><input type="file" accept=".pdf,application/pdf" disabled={!canUploadPrecisionPdf} onChange={handlePrecisionReportUpload} style={{display:"none"}}/></label><div title={resultFileName||""} style={fileNameStyle(hasPrecisionReportPdf)}>{hasPrecisionReportPdf?<a href={storedFiles.report.webUrl||undefined} target="_blank" rel="noopener noreferrer" style={{color:C.text2}}>{resultFileName}</a>:(resultFileName?`${resultFileName} · PDF 재업로드 필요`:(!isRequested?"인계 완료 후 업로드 가능":(!hasSourceFile?"XRF 원본 파일 선택 후 업로드 가능":"업로드된 PDF 없음")))}</div></div>
         </div>
         {fileBusy&&<div role="status" style={{marginBottom:12,fontSize:11,color:A.blue.solid}}>{fileBusy==="source"?"XRF 원본":"정밀분석 PDF"} 파일 업로드 중 · {fileProgress}%</div>}

@@ -80,6 +80,9 @@ assert(originalSource.includes('nameEn:String(reqForm.itemNameEn||"").trim()'),"
 assert(originalSource.includes('window.alert("Item_Name_EN을 입력하세요.")'),"new-item submission must reject a missing English item name");
 assert(originalSource.includes('background:"#343A40"'),"element trend header must use #343A40");
 assert(originalSource.includes("const canUploadPrecisionPdf=isRequested && hasSourceFile"),"precision PDF upload must follow transfer and source-file readiness");
+assert(originalSource.includes("const canUploadSourceFile=isRequested && !hasSourceFile"),"an existing XRF source file must be read-only in precision detail");
+assert(originalSource.includes("기존 원본 열기"),"precision detail must expose the stored XRF source file");
+assert(originalSource.includes("누락 원본 등록"),"precision detail must reserve source upload for missing-file recovery");
 assert(originalSource.includes('data-upload-arrow="true"'),"precision uploads must show an upload arrow");
 assert(originalSource.includes('strokeWidth="1.35"'),"precision upload arrows must use a thin stroke");
 assert(!originalSource.includes('background:enabled?"rgba(25,49,167,.32)"'),"precision upload arrows must not use a dark-blue circular background");
