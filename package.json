@@ -9,6 +9,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "test:followup": "node scripts/followup-policy.test.mjs",
+    "test:history": "node scripts/measurement-history.test.mjs",
     "test:retry": "node scripts/retry-policy.test.mjs",
     "test:trend": "node scripts/xrf-trend-policy.test.mjs",
     "test:period-window": "node scripts/period-window-regression.test.mjs",
@@ -18,6 +19,7 @@
     "test:files": "node scripts/precision-file-upload.test.mjs",
     "test:public-share": "node scripts/public-write-access.test.mjs",
     "test:photos": "node scripts/item-photo-upload.test.mjs",
+    "test:local-bridge": "node scripts/local-vercel-response.test.mjs",
     "photos:audit": "node scripts/import-item-photos.mjs",
     "photos:import": "node scripts/import-item-photos.mjs --apply",
     "photos:normalize": "node scripts/normalize-item-photo-names.mjs"

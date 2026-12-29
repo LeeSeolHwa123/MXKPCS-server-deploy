@@ -406,8 +406,12 @@ const FILTER_LABELS = {
   paExceptionReason: {},
   paExceptionDetail: {},
   paExceptionAt: {},
+  hPn: {}, hCode: {}, hName: {}, hDept: {}, hDue: {}, hDone: {}, hGap: {},
+  hCycle: {Monthly:"월 1회", Semiannual:"반기 1회", Annual:"연 1회", "Not Available":"—"},
+  hStatus: {ok:"이행", late:"지연측정", overdue:"미이행", due_soon:"측정권장", upcoming:"예정", substituted:"대체품 사용", retest:"재측정", reference:"최초 측정", nodue:"측정 완료"},
+  hXrf: {"재측정 필요":"재측정"},
 };
-const COL_NAMES = {category:"분류", photo:"사진", code:"품번", name:"품목명", dept:"부서", cycle:"주기", firstDate:"최초 등록", xrf:"XRF 결과", compliance:"현재 상태", precision:"정밀분석", crLevel:"C&R 등급", risk:"Risk", retest:"XRF 후속조치", approval:"승인 상태", lifecycle:"라이프사이클", nextDue:"다음 마감", dDay:"D-DAY", dueMonth:"도래월", paPeriod:"발생 주기", paCode:"품번", paName:"품목명", paDept:"부서", paMeasuredDate:"측정일", paElements:"대상 원소", paReason:"인계 사유", paHandoff:"인계 상태", paReport:"성적서", paConfirm:"컨펌 상태", paResult:"정밀 결과", paExceptionReason:"제외 사유", paExceptionDetail:"상세 사유", paExceptionAt:"처리일"};
+const COL_NAMES = {category:"분류", photo:"사진", code:"품번", name:"품목명", dept:"부서", cycle:"주기", firstDate:"최초 등록", xrf:"XRF 결과", compliance:"현재 상태", precision:"정밀분석", crLevel:"C&R 등급", risk:"Risk", retest:"XRF 후속조치", approval:"승인 상태", lifecycle:"라이프사이클", nextDue:"다음 마감", dDay:"D-DAY", dueMonth:"도래월", paPeriod:"발생 주기", paCode:"품번", paName:"품목명", paDept:"부서", paMeasuredDate:"측정일", paElements:"대상 원소", paReason:"인계 사유", paHandoff:"인계 상태", paReport:"성적서", paConfirm:"컨펌 상태", paResult:"정밀 결과", paExceptionReason:"제외 사유", paExceptionDetail:"상세 사유", paExceptionAt:"처리일", hPn:"주기", hCode:"품번", hName:"품목명", hDept:"의뢰 부서", hCycle:"관리 주기", hDue:"마감일", hDone:"측정 완료일", hGap:"마감 대비(이행 시 산출)", hStatus:"이행 상태", hXrf:"XRF"};
 const UNIQUE_VALS = {
   category: ["existing","new","changed"],
   photo: ["사진 있음","사진 없음"],
@@ -768,6 +772,7 @@ function buildSharePointMasterItems(itemRows,measurementMap,itemPhotos={}){
       materialState:f.field_7||"",
       crType,
       crLevel:crLevelFromType(crType),
+      cycle:registeredCycleOf(f),
       lifecycle,
       originLifecycle:lifecycle,
       sourceClassification:sourceClassificationFromLifecycle(lifecycle),
@@ -1690,7 +1695,7 @@ function applyPeriodBasedCategories(items){
 // ─────────────────────────────────────────────────────────────────────────────
 const UI_EN_MAP = {
   // ── 탭 / 전역 ──
-  "부자재 리스트":"Auxiliary Material List","XRF 분석":"XRF Analysis","정밀분석":"Precision Analysis",
+  "부자재 리스트":"Auxiliary Material List","측정 이력":"Measurement History","의뢰 부서":"Department","관리 주기":"Inspection Cycle","마감일":"Due Date","측정 완료일":"Measured Date","마감 대비(이행 시 산출)":"vs. Due (completed only)","이행 상태":"Status","최초 측정":"Initial","XRF 분석":"XRF Analysis","정밀분석":"Precision Analysis",
   "위험도 현황":"Risk Overview","품목 변경 관리":"Item Change Management",
   "부자재 XRF 관리 시스템":"Auxiliary Material XRF Management System",
   "기준일":"As of","한국어":"Korean","영어":"English",
@@ -3085,28 +3090,21 @@ function monthDistanceBetweenDates(fromValue,toValue){
   const months=(to.getFullYear()-from.getFullYear())*12 + to.getMonth()-from.getMonth();
   return months>0 ? months : null;
 }
-function cycleFromObservedMeasurementCadence(item){
-  // 사용 불허로 바뀐 기존 품목은 이미 운영하던 실제 측정 간격을 보존합니다.
-  // Period_No가 없는 구형 DB 이력도 측정일만 있으면 월/반기/연 주기를 복원할 수 있습니다.
-  const periodicDates=[...new Set(itemMeasurementRecords(item)
-    .filter(measurement=>normalizeMeasurementRole(measurement?.role||measurement?.measurementRole)==="Periodic")
-    .map(measurement=>dateOnly(measurement?.date||measurement?.measuredDate))
-    .filter(Boolean))]
-    .sort();
-  let observedMonths=null;
-  if(periodicDates.length>=2){
-    observedMonths=monthDistanceBetweenDates(periodicDates[periodicDates.length-2],periodicDates[periodicDates.length-1]);
-  }else if(periodicDates.length===1){
-    const reference=riskBasisMeasurementOf(item);
-    observedMonths=monthDistanceBetweenDates(reference?.date||item?.firstDate,periodicDates[0]);
-  }
+function legacyInspectionCycle(item){
+  // 주기 번호가 없던 이관 자료에서만 R과 첫 정기 측정 간격으로 기존 주기를 복원합니다.
+  // 새로 등록하는 Pn의 지연, 누락, 추가 측정은 최초 주기를 변경하지 않습니다.
+  const first=itemMeasurementRecords(item).find(m=>
+    normalizeMeasurementRole(m.role||m.measurementRole)==="Periodic" && m.date && !(Number(m.periodNo)>0)
+  );
+  if(!first) return null;
+  const observedMonths=monthDistanceBetweenDates(riskBasisMeasurementOf(item)?.date||item.firstDate,first.date);
   if(!observedMonths) return null;
   if(observedMonths<=2) return "Monthly";
   if(observedMonths<=9) return "Semiannual";
   return "Annual";
 }
 // 명시적으로 등록된 검사주기는 후속 XRF/반려 상태에서도 유지합니다.
-// 사용 불허 기존 품목은 실제 측정 간격을 우선 보존하고, 이력이 없으면 월 1회로 관리합니다.
+// 사용 불허 기존 품목은 이관 당시 주기를 보존하고, 신규 품목은 최초 R 산출값을 유지합니다.
 // 최종 정밀분석 NG가 확정된 경우에만 itemAllPeriods()가 후속 주기를 중단합니다.
 function itemCycleFromRisk(item){
   if(!item || isDiscontinueRequestItem(item) || isEquipmentItem(item)) return "Not Available";
@@ -3114,7 +3112,7 @@ function itemCycleFromRisk(item){
   if(registered!=="Not Available") return registered;
   const finalRisk=itemFinalRisk(item);
   if(finalRisk==="Not Allowed"){
-    return cycleFromObservedMeasurementCadence(item) || cycleFromFinalRisk(finalRisk);
+    return legacyInspectionCycle(item) || cycleFromFinalRisk(finalRisk);
   }
   return cycleFromFinalRisk(finalRisk);
 }
@@ -4887,15 +4885,20 @@ function FH({label, col, filterState, openFilter, onOpen, lang="ko", balancedHea
   const canWrapAtSpace=String(displayLabel).trim().includes(" ");
   const englishWords=String(displayLabel).trim().split(/\s+/).filter(Boolean);
   const splitIntoTwoLines=lang==="en"&&breakTwoWordEnglish&&englishWords.length===2;
-  const renderedLabel=splitIntoTwoLines?<>{englishWords[0]}<br/>{englishWords[1]}</>:displayLabel;
-  if(balancedHeader&&lang==="en"){
+  const noteStart=col==="hGap"?displayLabel.indexOf("("):-1;
+  const renderedLabel=noteStart>0
+    ? <>{displayLabel.slice(0,noteStart).trim()}<br/><span style={{fontSize:"0.93em",fontWeight:500}}>{displayLabel.slice(noteStart)}</span></>
+    : splitIntoTwoLines?<>{englishWords[0]}<br/>{englishWords[1]}</>:displayLabel;
+  const renderStackedHeader=()=>{
     return <div data-filter-header={col} data-i18n-skip="true" onClick={e=>onOpen(col,e)}
       style={{position:"relative",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:4,cursor:"pointer",userSelect:"none",width:"100%",minWidth:0,minHeight:46,padding:"2px 4px",boxSizing:"border-box"}}>
       <span style={{display:"block",width:"100%",minWidth:0,color:isAct?C.text1:C.charcoalLt,fontWeight:isAct?700:600,fontSize:lang==="en"?9.5:10,letterSpacing:lang==="en"?.15:.5,textTransform:"uppercase",whiteSpace:canWrapAtSpace?"normal":"nowrap",lineHeight:1.12,textAlign:"center",overflow:"visible",overflowWrap:"normal",wordBreak:"keep-all"}}>{renderedLabel}</span>
       <span aria-hidden="true" style={{display:"block",width:"100%",height:8,textAlign:"center",fontSize:8,color:isAct?C.red:C.charcoalLt,fontWeight:700,lineHeight:1,whiteSpace:"nowrap"}}>{isAct?`▼${cnt}`:"▼"}</span>
       {isAct&&col!=="category"&&<span style={{width:4,height:4,borderRadius:"50%",background:C.red,position:"absolute",left:2,top:2}}/>}
     </div>;
-  }
+  };
+  if(balancedHeader&&lang==="en") return renderStackedHeader();
+  if(noteStart>0) return renderStackedHeader();
   return(
     <div data-filter-header={col} data-i18n-skip="true" onClick={e=>onOpen(col,e)}
       style={{position:"relative",display:"grid",gridTemplateColumns:balancedHeader?"16px minmax(0,1fr) 16px":`minmax(0,1fr) ${lang==="en"?20:16}px`,columnGap:2,alignItems:"center",cursor:"pointer",userSelect:"none",width:"100%",minWidth:0,padding:"0 1px",boxSizing:"border-box"}}>
@@ -6135,7 +6138,10 @@ function PrecisionDetailPanel({selected, lang, card, inp, updatePrecisionOverrid
   const sourceFileName=storedFiles.source?.name||String(selected.sourceFileName||"").trim();
   const hasPrecisionReportPdf=!!storedFiles.report?.id;
   const hasSourceFile=!!storedFiles.source?.id;
-  const canUploadSourceFile=isRequested && !fileBusy && !fileMetadataLoading;
+  // The source file is uploaded when the XRF measurement is registered. In the
+  // precision screen it is read-only once found; upload is only a recovery path
+  // for legacy measurements or a failed source-file upload.
+  const canUploadSourceFile=isRequested && !hasSourceFile && !fileBusy && !fileMetadataLoading;
   const canUploadPrecisionPdf=isRequested && hasSourceFile && !fileBusy;
   const canEditPrecisionResult=isRequested && hasPrecisionReportPdf && !fileBusy;
   const derivedResult=derivePrecisionResult(targets,selected.precision,elementResults);
@@ -6289,7 +6295,10 @@ function PrecisionDetailPanel({selected, lang, card, inp, updatePrecisionOverrid
         </div>
 
         <div style={{display:"grid",gridTemplateColumns:"minmax(0,1fr) minmax(0,1fr)",gap:10,marginBottom:12,minWidth:0}}>
-          <div style={{fontSize:11,color:C.text2,fontWeight:600,minWidth:0,overflow:"hidden"}}>XRF 원본 파일<label style={filePickStyle(canUploadSourceFile)}><span aria-hidden="true"/><span style={{textAlign:"center"}}>파일 선택</span><UploadArrow/><input type="file" accept=".xlsx,.xlsm,.xls,.csv,.json,.pdf" disabled={!canUploadSourceFile} onChange={e=>{const file=e.target.files?.[0];if(file&&canUploadSourceFile) void handleFileUpload("source",file);e.target.value="";}} style={{display:"none"}}/></label><div title={sourceFileName||""} style={fileNameStyle(hasSourceFile)}>{hasSourceFile?<a href={storedFiles.source.webUrl||undefined} target="_blank" rel="noopener noreferrer" style={{color:C.text2}}>{sourceFileName}</a>:(sourceFileName?`${sourceFileName} · 원본 파일 재업로드 필요`:(!isRequested?"인계 완료 후 선택 가능":"업로드된 파일 없음"))}</div></div>
+          <div style={{fontSize:11,color:C.text2,fontWeight:600,minWidth:0,overflow:"hidden"}}>XRF 원본 파일{hasSourceFile
+            ? <a href={storedFiles.source.webUrl||undefined} target="_blank" rel="noopener noreferrer" style={{...filePickStyle(true),textDecoration:"none"}}><span aria-hidden="true"/><span style={{textAlign:"center"}}>기존 원본 열기</span><span aria-hidden="true" style={{fontSize:15,textAlign:"center"}}>↗</span></a>
+            : <label style={filePickStyle(canUploadSourceFile)}><span aria-hidden="true"/><span style={{textAlign:"center"}}>누락 원본 등록</span><UploadArrow/><input type="file" accept=".xlsx,.xlsm,.xls,.csv,.json,.pdf" disabled={!canUploadSourceFile} onChange={e=>{const file=e.target.files?.[0];if(file&&canUploadSourceFile) void handleFileUpload("source",file);e.target.value="";}} style={{display:"none"}}/></label>}
+            <div title={sourceFileName||""} style={fileNameStyle(hasSourceFile)}>{hasSourceFile?sourceFileName:(sourceFileName?`${sourceFileName} · 저장 파일이 없어 복구 필요`:(!isRequested?"인계 완료 후 누락 파일 등록 가능":"저장된 원본 파일 없음"))}</div></div>
           <div style={{fontSize:11,color:C.text2,fontWeight:600,minWidth:0,overflow:"hidden"}}>정밀분석 성적서 PDF<label style={filePickStyle(canUploadPrecisionPdf)}><span aria-hidden="true"/><span style={{textAlign:"center"}}>PDF 선택</span><UploadArrow/><input type="file" accept=".pdf,application/pdf" disabled={!canUploadPrecisionPdf} onChange={handlePrecisionReportUpload} style={{display:"none"}}/></label><div title={resultFileName||""} style={fileNameStyle(hasPrecisionReportPdf)}>{hasPrecisionReportPdf?<a href={storedFiles.report.webUrl||undefined} target="_blank" rel="noopener noreferrer" style={{color:C.text2}}>{resultFileName}</a>:(resultFileName?`${resultFileName} · PDF 재업로드 필요`:(!isRequested?"인계 완료 후 업로드 가능":(!hasSourceFile?"XRF 원본 파일 선택 후 업로드 가능":"업로드된 PDF 없음")))}</div></div>
         </div>
         {fileBusy&&<div role="status" style={{marginBottom:12,fontSize:11,color:A.blue.solid}}>{fileBusy==="source"?"XRF 원본":"정밀분석 PDF"} 파일 업로드 중 · {fileProgress}%</div>}
@@ -7232,6 +7241,9 @@ function SplashIcon({name}){
       {name==="list"&&<g {...p}>
         <rect x="3.5" y="3.5" width="17" height="17" rx="2.5"/>
         <path d="M7.5 9h9M7.5 12.5h9M7.5 16h5.5"/></g>}
+      {name==="history"&&<g {...p}>
+        <rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/>
+        <path d="M3.5 9.5h17M8 3v4M16 3v4"/><path d="M8.5 15l2.5 2.3 4.5-4.8"/></g>}
       {name==="xrf"&&<g {...p}>
         <path d="M3.5 18.5h17"/>
         <path d="M4 15.5l4.5-5 3.5 3.5 4-6.5 4 4.5"/>
@@ -7268,6 +7280,7 @@ function SplashScreen({onSelectTab, lang="ko", onLang, developer="SHLee", depart
     {tab:"precision", icon:"precision", label:t("정밀분석","Precision Analysis")},
     {tab:"risk",      icon:"risk",      label:t("위험도 현황","Risk Overview")},
     {tab:"reg",       icon:"reg",       label:t("품목 변경 관리","Registration")},
+    {tab:"history",   icon:"history",   label:t("측정 이력","History")},
   ];
 
   return (
@@ -7324,7 +7337,7 @@ function SplashScreen({onSelectTab, lang="ko", onLang, developer="SHLee", depart
           .mxk-splash-copy { margin:0 auto; font-size:calc(clamp(12px,1.6vw,14px) - 1.5pt) !important; }
           .mxk-splash-hero-wrap { max-width:1000px; margin-top:clamp(9px,1.7dvh,18px); }
           .mxk-splash-hero { min-height:150px; height:clamp(165px,39dvh,430px) !important; }
-          .mxk-splash-menu { width:min(710px,100%); max-width:none; grid-template-columns:repeat(5,minmax(0,1fr)); gap:0; margin-top:clamp(12px,2.3dvh,25px); }
+          .mxk-splash-menu { width:min(852px,100%); max-width:none; grid-template-columns:repeat(6,minmax(0,1fr)); gap:0; margin-top:clamp(12px,2.3dvh,25px); }
           .mxk-splash-menu-item { flex-direction:column; justify-content:center; gap:clamp(4px,.8dvh,8px); min-height:76px; padding:2px 6px; border:0; border-radius:0; background:transparent; text-align:center; }
           .mxk-splash-menu-item:not(:first-child) { border-left:1px solid ${SPLASH_LINE}; }
           .mxk-splash-menu-icon { width:45px; height:45px; border-radius:14px; }
@@ -7549,7 +7562,7 @@ function SplashScreen({onSelectTab, lang="ko", onLang, developer="SHLee", depart
           {orbit.map(o=><div key={o.l1}><strong>{o.l1}</strong><span>{o.l2}</span></div>)}
         </div>
 
-        {/* 메뉴 5개 */}
+        {/* 메뉴 6개 */}
         <div className="mxk-splash-menu">
           {menus.map(m=>(
             <button type="button" className="mxk-splash-menu-item" data-splash-tab={m.tab} key={m.tab}
@@ -7654,6 +7667,506 @@ function SharePointDbLoading(){
       </div>
     </div>
   );
+}
+
+// -----------------------------------------------------------------------------
+// 측정 이력 탭
+// 별도 저장값을 만들지 않고 SharePoint 측정 기록과 기존 Pn 판정 함수의 결과만 사용합니다.
+// "측정 도래 예정"은 미측정 주기만 집계하므로, 이 탭은 측정이 끝난 주기까지 월별로 다시 보여 줍니다.
+const HISTORY_STATUS={
+  ok:         {ko:"이행",       en:"Compliant",     bg:C.charcoalBg, ln:C.charcoalBg, tx:C.text1},
+  late:       {ko:"지연측정",   en:"Late Measurement",bg:C.redBg,      ln:C.redBg,      tx:C.redDk},
+  overdue:    {ko:"미이행",     en:"Overdue",     bg:C.red,        ln:C.red,        tx:"#fff"},
+  due_soon:   {ko:"측정권장",   en:"Measurement Recommended",    bg:C.card,       ln:C.red,        tx:C.red},
+  upcoming:   {ko:"예정",       en:"Upcoming",    bg:C.card,       ln:C.bd2,        tx:C.text3},
+  substituted:{ko:"대체품 사용",en:"Substitute",  bg:A.slate.bg,   ln:A.slate.ln,   tx:A.slate.tx},
+  retest:     {ko:"재측정",     en:"Retest",      bg:A.amber.bg,   ln:A.amber.ln,   tx:A.amber.tx},
+  reference:  {ko:"최초 측정",  en:"Initial",     bg:A.blue.bg,    ln:A.blue.ln,    tx:A.blue.tx},
+  nodue:      {ko:"측정 완료",  en:"Measured",    bg:A.slate.bg,   ln:A.slate.ln,   tx:A.slate.tx},
+};
+const HISTORY_FILTERS={
+  done:["ok","late","substituted"],ok:["ok","substituted"],late:["late"],
+  open:["overdue","due_soon","upcoming"],reference:["reference"],retest:["retest"],nodue:["nodue"],
+};
+const HISTORY_DONE_KEYS=new Set(HISTORY_FILTERS.done);
+const HISTORY_OPEN_KEYS=new Set(HISTORY_FILTERS.open);
+
+function historyMeasurementId(m){ return String(m?.id||m?.measurementId||"").trim(); }
+function historyDate(value){
+  const date=dateOnly(value);
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) && fmtISODate(parseISODate(date))===date ? date : null;
+}
+function historyRole(m){ return normalizeMeasurementRole(m?.role||m?.measurementRole); }
+function isRetiredHistoryItem(item){
+  return isDiscontinuedItem(item) || item?.lifecycle==="ReplacedOld" || item?.category==="changed";
+}
+// 단종·대체 품목은 buildRollingPeriods()가 R만 반환하므로, 이력 표시용 사본으로 과거 Pn과 마감일을 복원합니다.
+// 종료일 이후의 주기와 종료일을 알 수 없는 미측정 주기는 만들지 않습니다.
+function historyPeriodsOf(item){
+  // 원본에 Initial이 없을 때 어댑터가 선택한 첫 Periodic/Retest로 마감을 만들지 않습니다.
+  const reference=measurementById(item,item.firstMeasurementId);
+  if(reference && (!historyDate(reference.date) || ["Periodic","Retest"].includes(historyRole(reference)))) return [];
+  if(!isRetiredHistoryItem(item)) return itemXrfDisplayPeriods(item);
+  const restored=itemAllPeriods({...item,lifecycle:"ExistingActive",category:"existing",isCurrent:true});
+  const cutoff=historyDate(item?.lifecycleEndDate)||historyDate(lifecyclePeriodEndDate(item));
+  return restored.filter(p=>p?.isReference || p?.measured || (cutoff && p?.due && dateLte(p.due,cutoff)));
+}
+function historyRowsOfItem(item){
+  const rows=[];
+  const linked=new Set();
+  const currentMonth=TODAY_STR.slice(0,7);
+  const push=row=>rows.push({
+    key:`${itemStateKey(item)}|${row.pn}|${row.done||row.due||""}|${row.measurementId||""}`,
+    item,code:item.code||"—",dept:item.dept||"—",cycle:itemCycleFromRisk(item),...row
+  });
+  historyPeriodsOf(item).forEach(period=>{
+    const isReference=!!period?.isReference || Number(period?.num)===0;
+    const status=normStatus(period?.status);
+    const substitute=periodSubstitutionMeasurement(period);
+    let attempts=(status==="substituted" ? (substitute?[substitute]:[]) : periodMeasurementsOf(item,period))
+      .filter(m=>historyMeasurementId(m) && historyDate(m.date));
+    // 원측정이 없는 재측정은 아래에서 별도 행으로 표시하고 Pn 이행으로 인정하지 않습니다.
+    const first=attempts.find(m=>historyRole(m)!=="Retest");
+    if(status!=="substituted" && !first) attempts=[];
+    const due=isReference?null:historyDate(period?.due);
+    const done=status==="substituted" ? historyDate(period.measured) : historyDate(first?.date);
+    // 아직 오지 않은 달의 미측정 주기는 "측정 도래 예정"의 영역이므로 이력에 넣지 않습니다.
+    if(!done && (!due || due.slice(0,7)>currentMonth)) return;
+    if(status!=="substituted") attempts.forEach(m=>linked.add(historyMeasurementId(m)));
+    const key=isReference ? "reference"
+      : status==="substituted" ? "substituted"
+      : done ? (!due ? "nodue" : dateGt(done,due) ? "late" : "ok")
+      : dateGt(TODAY_STR,due) ? "overdue" : status==="due_soon" ? "due_soon" : "upcoming";
+    const latest=attempts[attempts.length-1]||null;
+    push({pn:periodLabel(period),periodNo:Number(period?.num)||0,due,done,status:key,attempts,
+      measurementId:historyMeasurementId(latest)||null,
+      xrf:latest?measurementXrfResult(latest):"—",
+      substitutionEvent:period.substitutionEvent,substitutePartNumber:period?.substitutePartNumber||null});
+  });
+  // Pn에 연결되지 않은 실제 측정도 이력에서 빠지지 않게 마감일 없는 행으로 남깁니다.
+  itemMeasurementRecords(item).forEach(m=>{
+    const id=historyMeasurementId(m);
+    const done=historyDate(m?.date);
+    if(!id || !done || linked.has(id)) return;
+    const isInitial=historyRole(m)==="Initial";
+    linked.add(id);
+    push({pn:isInitial?"R":(Number(m?.periodNo)>0?`P${Number(m.periodNo)}`:"—"),periodNo:Number(m?.periodNo)||null,
+      due:null,done,status:isInitial?"reference":historyRole(m)==="Retest"?"retest":"nodue",attempts:[m],measurementId:id,xrf:measurementXrfResult(m)});
+  });
+  return rows;
+}
+function buildMeasurementHistory(items){
+  return (items||[])
+    .filter(item=>item && !isDiscontinueRequestItem(item) && item.lifecycle!=="Cancelled")
+    .flatMap(historyRowsOfItem);
+}
+// 측정월 기준은 "실제로 측정한 횟수"를 세므로 같은 Pn의 추가 측정과 재측정을 각각 한 행으로 풉니다.
+function historyRowsByMeasurement(rows){
+  const seen=new Set();
+  const out=[];
+  rows.forEach(row=>{
+    // 대체 처리일은 측정일이 아닙니다. 대체품 자체의 측정 기록에서 한 번만 집계합니다.
+    if(row.status==="substituted") return;
+    row.attempts.forEach(m=>{
+      const id=historyMeasurementId(m);
+      const done=historyDate(m?.date);
+      if(!id || !done || seen.has(id)) return;
+      seen.add(id);
+      const isRetest=historyRole(m)==="Retest";
+      const status=isRetest ? "retest"
+        : ["ok","late"].includes(row.status) ? (dateGt(done,row.due)?"late":"ok") : row.status;
+      out.push({...row,key:`${row.key}|${id}`,done,status,attempts:[m],measurementId:id,
+        xrf:m?.elements?measurementXrfResult(m):row.xrf});
+    });
+  });
+  return out;
+}
+function historyMonthOf(row,basis){
+  return String((basis==="due"?(row.due||row.done):row.done)||"").slice(0,7);
+}
+function historySummary(rows,basis="due"){
+  const isTarget=row=>basis==="due" ? !!row.due : true;
+  const targets=rows.filter(isTarget);
+  const count=keys=>targets.filter(row=>keys.has(row.status)).length;
+  const dates=targets.map(row=>row.done).filter(Boolean).sort();
+  return {
+    total:targets.length,
+    done:basis==="due"?count(HISTORY_DONE_KEYS):targets.length,
+    ok:targets.filter(row=>HISTORY_FILTERS.ok.includes(row.status)).length,
+    late:targets.filter(row=>row.status==="late").length,
+    open:count(HISTORY_OPEN_KEYS),
+    overdue:targets.filter(row=>row.status==="overdue").length,
+    reference:rows.filter(row=>row.status==="reference").length,
+    retest:rows.filter(row=>row.status==="retest").length,
+    nodue:rows.filter(row=>row.status==="nodue").length,
+    items:new Set(rows.map(row=>row.code)).size,
+    last:dates[dates.length-1]||null,
+  };
+}
+
+function historyChartBar(rows,basis){
+  const {total,reference,late,open}=historySummary(rows,basis);
+  // 마감 대상에는 R이 없고, 측정월의 실측 건수에는 R이 이미 포함되어 있습니다.
+  const count=basis==="due"?total+reference:total;
+  return {count,reference,regular:count-reference-late-open,late,open};
+}
+
+const HISTORY_FILTER_KEYS=["hPn","hCode","hName","hDept","hCycle","hDue","hDone","hGap","hStatus","hXrf"];
+function createEmptyHistoryFilters(){
+  return Object.fromEntries(HISTORY_FILTER_KEYS.map(key=>[key,[]]));
+}
+function historyGapOf(row){
+  if(!row.due || !row.done || !["ok","late"].includes(row.status)) return null;
+  return diffDaysISO(row.done,row.due);
+}
+function historyGapText(row){
+  const gap=historyGapOf(row);
+  return gap===null?"—":gap===0?"D-DAY":gap>0?`D+${gap}`:`D${gap}`;
+}
+// 표에 실제로 보이는 값과 필터 값이 항상 같도록 한 곳에서 만듭니다.
+function historyFilterValue(row,column,lang="ko"){
+  if(column==="hPn") return row.pn;
+  if(column==="hCode") return row.code;
+  if(column==="hName") return displayItemName(row.item,lang)||"—";
+  if(column==="hDept") return row.dept;
+  if(column==="hCycle") return row.cycle;
+  if(column==="hDue") return row.due||"—";
+  if(column==="hDone") return row.done||"—";
+  if(column==="hGap") return historyGapText(row);
+  if(column==="hStatus") return row.status;
+  return row.xrf||"—";
+}
+function historyFilterValues(rows,column,lang="ko"){
+  const values=[...new Set(rows.map(row=>historyFilterValue(row,column,lang)))];
+  const statusOrder=Object.keys(HISTORY_STATUS);
+  const cycleOrder=["Monthly","Semiannual","Annual","Not Available"];
+  const rank=value=>{
+    if(value==="—") return Infinity;
+    if(column==="hPn") return value==="R"?0:Number(String(value).replace(/\D/g,""))||0;
+    if(column==="hGap") return value==="D-DAY"?0:Number(String(value).slice(1))||0;
+    if(column==="hStatus") return statusOrder.indexOf(value);
+    if(column==="hCycle") return cycleOrder.indexOf(value);
+    return 0;
+  };
+  return values.sort((a,b)=>{
+    const ra=rank(a),rb=rank(b);
+    return ra===rb ? String(a).localeCompare(String(b),"ko",{numeric:true}) : ra-rb;
+  });
+}
+function historyRowMatchesFilters(row,filters,lang="ko"){
+  return HISTORY_FILTER_KEYS.every(column=>!filters[column]?.length || filters[column].includes(historyFilterValue(row,column,lang)));
+}
+
+function MeasurementHistoryTab({items,measurementCount,lang="ko",inp,onOpenXrf}){
+  const t=(ko,en)=>lang==="en"?en:ko;
+  const [view,setView]=useState("month");
+  const [basis,setBasis]=useState("due");
+  const [search,setSearch]=useState("");
+  const [filters,setFilters]=useState(()=>createEmptyHistoryFilters());
+  const [openFilter,setOpenFilter]=useState(null);
+  const [filterPos,setFilterPos]=useState({top:0,left:0});
+  const filterAnchorRef=useRef(null);
+  const [yearPick,setYearPick]=useState(null);
+  const [monthPick,setMonthPick]=useState(null);
+  const [openMonths,setOpenMonths]=useState(null);
+
+  const periodRows=useMemo(()=>buildMeasurementHistory(items),[items]);
+  const measuredRows=useMemo(()=>historyRowsByMeasurement(periodRows),[periodRows]);
+  const activeBasis=view==="year"?"due":basis;
+  const sourceRows=activeBasis==="done"?measuredRows:periodRows;
+  const years=useMemo(()=>[...new Set([TODAY_STR.slice(0,4),...periodRows.map(row=>historyMonthOf(row,"due").slice(0,4)),...measuredRows.map(row=>row.done.slice(0,4))])].sort().reverse(),[periodRows,measuredRows]);
+  const excluded=measurementCount-measuredRows.length;
+  const warning=excluded>0&&<div role="status" style={{fontSize:12,color:A.amber.tx,padding:12,background:A.amber.bg}}>
+    {t(`전체 측정 기록 중 ${excluded}건이 측정월 집계에서 제외됐습니다. 중복 ID, 날짜 누락·오류, 품목 연결 및 취소 상태를 확인해 주세요.`,`${excluded} source records excluded from measured totals. Check IDs, dates, item links and cancellations.`)}
+  </div>;
+  const year=yearPick&&years.includes(yearPick)?yearPick:TODAY_STR.slice(0,4);
+  const months=Array.from({length:12},(_,i)=>`${year}-${String(i+1).padStart(2,"0")}`);
+  const monthLabel=key=>lang==="en"?key:`${Number(key.slice(5))}월`;
+
+  const byMonth=useMemo(()=>{
+    const map=new Map();
+    sourceRows.forEach(row=>{
+      const key=historyMonthOf(row,activeBasis);
+      if(!map.has(key)) map.set(key,[]);
+      map.get(key).push(row);
+    });
+    return map;
+  },[sourceRows,activeBasis]);
+  const rowsOf=key=>byMonth.get(key)||[];
+  const lastFilled=[...months].reverse().find(key=>rowsOf(key).length>0);
+  const defaultMonth=rowsOf(TODAY_STR.slice(0,7)).length&&months.includes(TODAY_STR.slice(0,7))?TODAY_STR.slice(0,7):(lastFilled||months[0]);
+  const month=monthPick&&months.includes(monthPick)?monthPick:defaultMonth;
+  const opened=openMonths||(search.trim()?Object.fromEntries(months.map(m=>[m,true])):{[month]:true});
+  const selectedRows=rowsOf(month);
+  const summary=historySummary(selectedRows,activeBasis);
+
+  const query=search.trim().toLocaleLowerCase("ko-KR");
+  const statusText=row=>HISTORY_STATUS[row.status][lang==="en"?"en":"ko"];
+  const cycleText=row=>{const v=CYCLE_KO[row.cycle]||"—";return lang==="en"?translateUiTextKoToEn(v):v;};
+  const gapOf=historyGapOf;
+  const gapText=historyGapText;
+  const activeStatusCard=Object.keys(HISTORY_FILTERS).find(key=>filters.hStatus.length===HISTORY_FILTERS[key].length&&HISTORY_FILTERS[key].every(value=>filters.hStatus.includes(value)))||"";
+  const hasFilters=HISTORY_FILTER_KEYS.some(key=>filters[key].length>0);
+  const yearSourceRows=months.flatMap(rowsOf);
+  const clearFilter=column=>setFilters(prev=>({...prev,[column]:[]}));
+  const clearAllFilters=()=>setFilters(createEmptyHistoryFilters());
+  const toggleFilter=(column,value)=>setFilters(prev=>({...prev,[column]:prev[column].includes(value)?prev[column].filter(v=>v!==value):[...prev[column],value]}));
+  const placeFilter=()=>{
+    const el=filterAnchorRef.current;
+    if(!el?.isConnected) return;
+    const rect=el.getBoundingClientRect();
+    // 화면 아래쪽 헤더에서 열면 패널이 잘리므로 헤더 위쪽으로 띄웁니다.
+    const height=document.querySelector('[data-filter-panel="1"]')?.offsetHeight||0;
+    const below=rect.bottom+4;
+    const fits=below+height<=window.innerHeight-8;
+    const top=fits?below:rect.top-4-height>=8?rect.top-4-height:Math.max(8,window.innerHeight-height-8);
+    setFilterPos({top,left:Math.max(8,Math.min(rect.left,window.innerWidth-288))});
+  };
+  // 월마다 같은 헤더가 반복되므로 열 이름이 아니라 실제로 누른 헤더를 기준으로 위치와 열림을 판단합니다.
+  const handleOpenFilter=(column,event)=>{
+    const same=openFilter===column&&filterAnchorRef.current===event.currentTarget;
+    filterAnchorRef.current=event.currentTarget;
+    if(!same) placeFilter();
+    setOpenFilter(same?null:column);
+  };
+  useLayoutEffect(()=>{ if(openFilter) placeFilter(); },[openFilter]);
+  useEffect(()=>{
+    if(!openFilter) return undefined;
+    const close=event=>{ if(!event.target.closest?.("[data-filter-panel]")&&!event.target.closest?.("[data-filter-header]")) setOpenFilter(null); };
+    const closeOnEscape=event=>{ if(event.key==="Escape") setOpenFilter(null); };
+    document.addEventListener("mousedown",close);
+    document.addEventListener("keydown",closeOnEscape);
+    window.addEventListener("scroll",placeFilter,true);
+    window.addEventListener("resize",placeFilter);
+    return()=>{
+      document.removeEventListener("mousedown",close);
+      document.removeEventListener("keydown",closeOnEscape);
+      window.removeEventListener("scroll",placeFilter,true);
+      window.removeEventListener("resize",placeFilter);
+    };
+  },[openFilter]);
+  const filterPanel=openFilter&&<FilterPanel column={openFilter} pos={filterPos} selected={filters[openFilter]} values={historyFilterValues(yearSourceRows,openFilter,lang)} onToggle={toggleFilter} onClear={clearFilter} onClose={()=>setOpenFilter(null)}/>;
+  const filterHeader=(label,column)=><FH label={label} col={column} filterState={filters} openFilter={openFilter} onOpen={handleOpenFilter} lang={lang} balancedHeader/>;
+  const matches=row=>historyRowMatchesFilters(row,filters,lang)
+    && (!query||[row.pn,row.code,row.item.name,row.item.nameEn,row.dept,cycleText(row),row.due,row.done,statusText(row),row.xrf,row.substitutePartNumber]
+      .filter(Boolean).join(" ").toLocaleLowerCase("ko-KR").includes(query));
+  const groups=[...months].reverse().map(key=>({key,all:rowsOf(key),rows:rowsOf(key).filter(matches)
+    .sort((a,b)=>String(a[activeBasis==="due"?"due":"done"]||a.done||"").localeCompare(String(b[activeBasis==="due"?"due":"done"]||b.done||""))||a.code.localeCompare(b.code))}))
+    .filter(group=>group.rows.length>0);
+  const resultCount=groups.reduce((sum,group)=>sum+group.rows.length,0);
+  const allOpen=groups.length>0&&groups.every(group=>opened[group.key]);
+
+  const exportExcel=()=>{
+    try{
+      const rows=groups.flatMap(group=>group.rows.map(row=>[
+        group.key,row.pn,row.code,row.item.name||"—",row.item.nameEn||"—",row.dept,cycleText(row),
+        row.due||"—",row.done||"—",gapText(row),statusText(row),resultUiLabel(row.xrf)
+      ].map(excelSafeCell)));
+      const worksheet=XLSX.utils.aoa_to_sheet([lang==="en"
+        ? ["Month","Cycle No.","Part No.","Item Name (Korean)","Item Name (English)","Department","Cycle","Due Date","Measured Date",UI_EN_MAP[COL_NAMES.hGap],"Status","XRF"]
+        : ["월","주기","품번","품목명","영문 품목명","의뢰 부서","관리 주기","마감일","측정 완료일",COL_NAMES.hGap,"이행 상태","XRF"],...rows]);
+      worksheet["!cols"]=[10,8,16,28,30,14,12,13,13,27,13,12].map(wch=>({wch}));
+      if(worksheet["!ref"]) worksheet["!autofilter"]={ref:worksheet["!ref"]};
+      const workbook=XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook,worksheet,t("측정 이력","Measurement History"));
+      XLSX.writeFile(workbook,`XRF_${t("측정이력","Measurement_History")}_${year}_${TODAY_STR}.xlsx`,{compression:true});
+    }catch(error){
+      console.error("Measurement history export failed",error);
+      window.alert(t("Excel 내보내기에 실패했습니다. 다시 시도해 주세요.","Excel export failed. Please try again."));
+    }
+  };
+
+  const panel={background:C.card,border:`1px solid ${C.bd}`,borderRadius:UI.r,boxShadow:UI.sh,boxSizing:"border-box",minWidth:0};
+  const toolButton={height:34,padding:"0 12px",background:C.card,color:C.text2,border:`1px solid ${C.bd2}`,borderRadius:UI.rs,fontSize:11,fontWeight:600,cursor:"pointer",whiteSpace:"nowrap"};
+  const segment=(options,value,onChange,label)=><div role="group" aria-label={label} style={{display:"inline-flex",alignItems:"center",gap:4,padding:4,background:C.charcoalBg,border:`1px solid ${C.bd2}`,borderRadius:9}}>
+    {options.map(([key,text])=>{const active=value===key;return <button key={key} type="button" aria-pressed={active} onClick={()=>onChange(key)}
+      style={{minHeight:32,padding:"0 13px",border:`1px solid ${active?C.charcoalDk:"transparent"}`,borderRadius:7,background:active?C.charcoalDk:"transparent",color:active?"#fff":C.text2,fontSize:11,fontWeight:700,cursor:"pointer"}}>{text}</button>;})}
+  </div>;
+  const pickStatus=key=>setFilters(prev=>({...prev,hStatus:!key||activeStatusCard===key?[]:[...HISTORY_FILTERS[key]]}));
+  const cards=[
+    ["",activeBasis==="due"?t(`${monthLabel(month)} 마감 대상`,`${month} Due`):t(`${monthLabel(month)} 측정 건수`,`${month} Measured`),summary.total,C.text1,activeBasis==="due"?t("이 달에 마감일이 있는 측정","Due within this month"):t(`품목 ${summary.items}개`,`${summary.items} items`)],
+    activeBasis==="due"
+      ? ["done",t("측정 완료","Completed"),summary.done,C.text1,t("대체품 사용 포함","Includes substitutions")]
+      : ["retest",t("재측정","Retests"),summary.retest,C.text1,t("측정 건수에 포함","Included in total")],
+    ["ok",t("기한 내 이행","On Time"),summary.ok,A.green.tx,t("마감일까지 측정","Measured by the due date")],
+    ["late",t("지연측정","Late"),summary.late,C.redDk,t("마감일 이후 측정","Measured after the due date")],
+    activeBasis==="due"
+      ? ["open",t("미측정","Not Measured"),summary.open,A.rose.tx,t(`이 중 미이행 ${summary.overdue}건`,`${summary.overdue} overdue`)]
+      : ["nodue",t("마감일 없음","No due date"),summary.nodue,A.slate.tx,t("최초 측정·재측정 제외","Excludes initial tests and retests")],
+    ["reference",t("최초 측정 (R)","Initial (R)"),summary.reference,A.blue.tx,t("신규 등록 기준 측정","Baseline at registration")],
+  ];
+  const bars=months.map(key=>({key,...historyChartBar(rowsOf(key),activeBasis)}));
+  const maxTotal=Math.max(1,...bars.map(bar=>bar.count));
+  const barSegments=[
+    ["reference",A.blue.solid,t("최초 측정 (R)","Initial (R)")],
+    ["regular",C.charcoalDk,activeBasis==="due"?t("기한 내 이행","On time"):t("기타 측정","Other measurements")],
+    ["late",C.redDk,t("지연측정","Late")],
+    ...(activeBasis==="due"?[["open",A.rose.solid,t("미측정","Not measured")]]:[])
+  ];
+  const th={height:38,padding:"4px 6px",borderBottom:`1px solid ${C.bd}`,background:C.card,boxSizing:"border-box"};
+  const td={height:50,padding:"4px 6px",borderBottom:`1px solid ${C.bd}`,textAlign:"center",verticalAlign:"middle",fontSize:11,color:C.text3,boxSizing:"border-box"};
+  const statusBadge=row=>{const s=HISTORY_STATUS[row.status];return <span title={row.substitutePartNumber?`${t("대체품","Substitute")}: ${row.substitutePartNumber}`:undefined} style={{display:"inline-flex",alignItems:"center",justifyContent:"center",minWidth:58,minHeight:20,padding:"1px 6px",lineHeight:1.15,textAlign:"center",boxSizing:"border-box",border:`1px solid ${s.ln}`,borderRadius:6,background:s.bg,color:s.tx,fontSize:10,fontWeight:700,whiteSpace:lang==="en"?"normal":"nowrap"}}>{statusText(row)}</span>;};
+  const columns=[["주기",6,"hPn"],["품번",9,"hCode"],["품목명",20,"hName"],["의뢰 부서",9,"hDept"],["관리 주기",9,"hCycle"],["마감일",10,"hDue"],["측정 완료일",10,"hDone"],[COL_NAMES.hGap,8,"hGap"],["이행 상태",8,"hStatus"],["XRF",7,"hXrf"],["",4,null]];
+
+  const yearSelect=<select aria-label={t("연도 선택","Year")} value={year} onChange={event=>{setYearPick(event.target.value);setMonthPick(null);setOpenMonths(null);setOpenFilter(null);setFilters(prev=>({...prev,hDue:[],hDone:[]}));}} style={{...inp,height:34,padding:"0 10px",fontSize:11,fontWeight:700}}>
+    {years.map(y=><option key={y} value={y}>{t(`${y}년`,y)}</option>)}
+  </select>;
+  const viewSwitch=segment([["month",t("월별 목록","Monthly List")],["year",t("연간 현황표","Yearly Matrix")]],view,value=>{setView(value);setOpenFilter(null);clearFilter("hStatus");},t("보기 방식","View"));
+  const changeSearch=event=>{setSearch(event.target.value);setOpenMonths(null);};
+
+  if(view==="year"){
+    const yearRows=yearSourceRows.filter(matches);
+    const byItem=new Map();
+    yearRows.forEach(row=>{const key=itemStateKey(row.item);if(!byItem.has(key))byItem.set(key,[]);byItem.get(key).push(row);});
+    const ratio=rows=>{const s=historySummary(rows,"due");return s.total?`${s.done} / ${s.total}`:"—";};
+    const dotOf=status=>({
+      ok:[C.charcoal,C.charcoal,"solid"],late:[C.redDk,C.redDk,"solid"],overdue:[C.red,C.red,"solid"],
+      due_soon:[C.card,C.red,"dashed"],upcoming:[C.card,C.bd2,"solid"],substituted:[A.slate.bg,A.slate.tx,"solid"],
+      reference:[A.blue.solid,A.blue.solid,"solid"],nodue:[C.charcoalLt,C.charcoalLt,"solid"],
+    })[status]||[C.card,C.bd2,"solid"];
+    const dot=status=>{const [bg,ln,kind]=dotOf(status);return <span style={{display:"inline-block",width:13,height:13,boxSizing:"border-box",borderRadius:"50%",background:bg,border:`1.5px ${kind} ${ln}`,flex:"0 0 auto"}}/>;};
+    return <div data-history-view="year" style={{display:"flex",flexDirection:"column",gap:14}}>
+      {warning}
+      {filterPanel}
+      <div data-i18n-skip="true" style={{display:"flex",flexDirection:"column",gap:14}}>
+      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:12,flexWrap:"wrap"}}>
+        {viewSwitch}
+        <div style={{display:"flex",flexWrap:"wrap",gap:"6px 14px",fontSize:11,color:C.text3}}>
+          {["ok","late","overdue","due_soon","substituted","reference"].map(key=><span key={key} style={{display:"inline-flex",alignItems:"center",gap:6}}>{dot(key)}{HISTORY_STATUS[key][lang==="en"?"en":"ko"]}</span>)}
+        </div>
+      </div>
+      <div style={{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap"}}>
+        <div style={T.cardTitle}>{t("연간 측정 현황표","Yearly Measurement Matrix")}</div>
+        {yearSelect}
+        <input value={search} onChange={changeSearch} aria-label={t("전체 열 검색","Search all columns")} placeholder={t("전체 열 검색","Search all columns")} style={{...inp,height:34,width:200,boxSizing:"border-box",padding:"0 12px"}}/>
+        <span style={{fontSize:11,color:C.text4}}>{t("품목","Items")} <strong style={{color:C.text2}}>{byItem.size}</strong> · {t("원 아래는 측정 완료일, 미측정은 마감일","Date below: measured date, or due date if not measured")}</span>
+      </div>
+      </div>
+      {hasFilters&&<FilterChips filterState={filters} onClear={clearFilter} onClearAll={clearAllFilters}/>}
+      <div data-i18n-skip="true" className="responsive-table-scroll table-scroll-wide" role="region" aria-label={t("연간 측정 현황표","Yearly measurement matrix")} tabIndex={0} style={panel}>
+        <table style={{width:"100%",minWidth:1180,borderCollapse:"collapse",tableLayout:"fixed"}}>
+          <colgroup><col style={{width:"7%"}}/><col style={{width:"12%"}}/><col style={{width:"8%"}}/><col style={{width:"7%"}}/>{months.map(m=><col key={m} style={{width:"5%"}}/>)}<col style={{width:"6%"}}/></colgroup>
+          <thead><tr>{[["품번","hCode"],["품목명","hName"],["의뢰 부서","hDept"],["관리 주기","hCycle"]].map(([label,column])=><th key={column} style={th}>{filterHeader(label,column)}</th>)}{[...months.map(monthLabel),t("완료 / 대상","Done / Due")].map(label=><th key={label} style={th}><PlainH label={label} lang="ko"/></th>)}</tr></thead>
+          <tbody>
+            {byItem.size===0&&<tr><td colSpan={17} style={{...td,padding:40,color:C.text4}}>{t("조건에 맞는 측정 이력이 없습니다.","No matching measurement history.")}</td></tr>}
+            {[...byItem.entries()].map(([key,rows])=>{
+              const item=rows[0].item;
+              return <tr key={key}>
+                <td style={{...td,fontWeight:600}}><AutoFitText value={item.code} title={item.code} baseFontSize={11} minFontSize={7} align="center" style={{fontWeight:600,color:C.text3}}/></td>
+                <td style={{...td,textAlign:"left"}}><div style={{fontSize:12,fontWeight:600,color:C.text1,wordBreak:"keep-all"}}>{displayItemName(item,lang)||"—"}</div>{isRetiredHistoryItem(item)&&<div style={{marginTop:2,fontSize:10}}>{t("단종·대체 품목","Retired item")}</div>}</td>
+                <td style={td}>{rows[0].dept}</td><td style={td}>{cycleText(rows[0])}</td>
+                {months.map(m=><td key={m} style={{...td,padding:"4px 1px",background:m===TODAY_STR.slice(0,7)?C.bg:"transparent"}}>
+                  <div style={{display:"flex",flexDirection:"column",gap:4}}>{rows.filter(row=>historyMonthOf(row,"due")===m).map(row=><button type="button" key={row.key} onClick={()=>onOpenXrf(row)}
+                    title={`${row.pn} ${statusText(row)} · ${t("마감","Due")} ${row.due||"—"} · ${t("측정","Measured")} ${row.done||"—"}`}
+                    style={{padding:0,border:0,background:"transparent",cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",gap:2}}>
+                    <span style={{fontSize:8.5,fontWeight:600,color:C.text4,lineHeight:"10px"}}>{row.pn}</span>{dot(row.status)}
+                    <span style={{fontSize:9.5,lineHeight:"11px",fontWeight:["late","overdue"].includes(row.status)?700:400,color:row.status==="overdue"?C.red:row.status==="late"?C.redDk:C.text2}}>{String(row.done||row.due||"").slice(5)}</span>
+                  </button>)}</div></td>)}
+                <td style={{...td,fontWeight:700,color:C.text1}}>{ratio(rows)}</td>
+              </tr>;
+            })}
+          </tbody>
+          <tfoot><tr>
+            <td colSpan={4} style={{...td,height:42,textAlign:"left",padding:"0 14px",fontWeight:700,color:C.text1,background:C.bg}}>{t("월별 완료 / 대상","Done / Due by month")}</td>
+            {months.map(m=>{const s=historySummary(yearRows.filter(row=>historyMonthOf(row,"due")===m),"due");return <td key={m} style={{...td,background:C.bg,fontWeight:700,color:s.open?C.red:C.text1}}>{s.total?`${s.done} / ${s.total}`:"—"}</td>;})}
+            <td style={{...td,background:C.bg,fontWeight:700,color:C.text1}}>{ratio(yearRows)}</td>
+          </tr></tfoot>
+        </table>
+      </div>
+    </div>;
+  }
+
+  return <div data-history-view="month" style={{display:"flex",flexDirection:"column",gap:14}}>
+    {warning}
+    {filterPanel}
+    <div data-i18n-skip="true" style={{display:"flex",flexDirection:"column",gap:14}}>
+    <div className="stat-grid" style={{display:"grid",gridTemplateColumns:"repeat(6,1fr)",gap:12}}>
+      {cards.map(([key,label,value,color,sub])=><StatCard key={label} label={label} value={value} color={color} sub={sub} share={null} active={!!key&&activeStatusCard===key} onClick={()=>pickStatus(key)}/>)}
+    </div>
+    <div>
+      <ChartCard title={t(`${year}년 월별 측정 이력`,`${year} Monthly History`)}>
+        <div style={{display:"flex",gap:6,marginTop:12}}>
+          {bars.map(bar=>{
+            const active=bar.key===month;
+            const label=[bar.key,`${t("총","Total")} ${bar.count}`,...barSegments.map(([key,,name])=>`${name} ${bar[key]}`)].join(" · ");
+            return <button type="button" key={bar.key} aria-pressed={active} aria-label={label} title={label}
+            onClick={()=>{setMonthPick(bar.key);setOpenMonths({[bar.key]:true});}}
+            style={{flex:1,minWidth:0,padding:"4px 0 6px",border:0,borderRadius:8,background:active?C.charcoalBg:"transparent",cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",gap:6}}>
+            <span style={{fontSize:11,fontWeight:700,color:bar.count?bar.count===bar.reference?A.blue.tx:C.text2:C.text4}}>{bar.count}</span>
+            <span style={{height:88,width:"100%",display:"flex",alignItems:"flex-end",justifyContent:"center"}}><span style={{width:"70%",maxWidth:34,height:Math.max(3,bar.count/maxTotal*88),borderRadius:"8px 8px 4px 4px",overflow:"hidden",display:"flex",flexDirection:"column"}}>
+              {bar.count===0&&<span style={{height:3,background:C.bd}}/>}
+              {barSegments.map(([key,color])=>bar[key]>0&&<span key={key} data-history-segment={key} style={{flex:bar[key],minHeight:1,background:color}}/>)}
+            </span></span>
+            <span style={{fontSize:10,fontWeight:active?700:400,color:active?C.red:C.text4,whiteSpace:"nowrap"}}>{lang==="en"?bar.key.slice(5):monthLabel(bar.key)}</span>
+          </button>;})}
+        </div>
+        <div style={{display:"flex",flexWrap:"wrap",gap:"6px 14px",marginTop:10}}>
+          {barSegments.map(([key,color,label])=><span key={key} style={{display:"inline-flex",alignItems:"center",gap:6,fontSize:11,color:C.text3}}><span style={{width:8,height:8,borderRadius:3,background:color}}/>{label}</span>)}
+        </div>
+      </ChartCard>
+    </div>
+    <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:12,flexWrap:"wrap"}}>
+      {viewSwitch}
+      {segment([["due",t("마감월 기준","By Due Month")],["done",t("측정월 기준","By Measured Month")]],basis,value=>{setBasis(value);setOpenFilter(null);setOpenMonths(null);clearFilter("hStatus");},t("월 구분 기준","Month basis"))}
+    </div>
+    <div style={{fontSize:11,color:C.text3}}>{activeBasis==="due"
+      ? t("막대 합계는 정기 마감 대상과 최초 측정의 합입니다. 완료일은 해당 주기의 첫 측정일이며, XRF는 마지막 결과입니다. 대체품 사용 시 대체 적용일을 표시합니다.","Bars include scheduled cycles due and initial tests. Dates show the first measurement or substitution date. XRF shows the latest result.")
+      : t("최초·추가·재측정을 측정일별로 각각 셉니다. 대체품 측정은 대체품 품번으로 한 번만 집계합니다.","Each test counts on its measurement date, including initial tests and retests. Substitute tests count once under the substitute part.")}</div>
+    <div style={{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap"}}>
+      <div style={T.cardTitle}>{t("측정 이력 관리","Measurement History")}</div>
+      {yearSelect}
+      <input value={search} onChange={changeSearch} aria-label={t("전체 열 검색","Search all columns")} placeholder={t("전체 열 검색","Search all columns")} style={{...inp,height:34,width:220,boxSizing:"border-box",padding:"0 12px"}}/>
+      <span style={{fontSize:11,color:C.text4}}>{t("결과","Results")} <strong style={{color:C.text2}}>{resultCount}</strong>{t("건","")}</span>
+      {hasFilters&&<button type="button" onClick={clearAllFilters} className="pill-btn" style={{height:26,padding:"0 13px",background:C.card,border:`1px solid ${C.bd2}`,fontSize:11,color:C.text3,fontWeight:500}}>{t("필터 초기화","Reset Filters")}</button>}
+      <div style={{marginLeft:"auto",display:"flex",gap:8,flexWrap:"wrap"}}>
+        <button type="button" onClick={()=>setOpenMonths(allOpen?{}:Object.fromEntries(months.map(m=>[m,true])))} style={toolButton}>{allOpen?t("전체 접기","Collapse All"):t("전체 펼치기","Expand All")}</button>
+        <button type="button" disabled={resultCount===0} onClick={exportExcel} style={{...toolButton,opacity:resultCount?1:.48}}>{t("이력 Excel","History Excel")}</button>
+      </div>
+    </div>
+    </div>
+    {hasFilters&&<FilterChips filterState={filters} onClear={clearFilter} onClearAll={clearAllFilters}/>}
+    <div data-i18n-skip="true" style={{display:"flex",flexDirection:"column",gap:14}}>
+    {groups.length===0&&<div style={{...panel,padding:40,textAlign:"center",fontSize:12,color:C.text4}}>{t("조건에 맞는 측정 이력이 없습니다.","No matching measurement history.")}</div>}
+    {groups.map(group=>{
+      const s=historySummary(group.rows,activeBasis);
+      const open=!!opened[group.key];
+      return <section key={group.key} data-history-month={group.key} style={{...panel,overflow:"hidden"}}>
+        <button type="button" aria-expanded={open} onClick={()=>setOpenMonths({...opened,[group.key]:!opened[group.key]})} style={{width:"100%",minHeight:48,padding:"9px 16px 9px 13px",border:0,background:C.bg,display:"flex",alignItems:"center",gap:"8px 16px",flexWrap:"wrap",textAlign:"left",cursor:"pointer",fontSize:11,color:C.text3}}>
+          <span style={{padding:"6px 11px",border:`1px solid ${C.bd2}`,borderRadius:8,background:C.card,fontSize:12.5,fontWeight:700,color:C.text1}}><span style={{color:C.red,marginRight:8}}>{group.key}</span>{t(`${monthLabel(group.key)} 측정 이력`,"History")}</span>
+          <span>{activeBasis==="due"?t("마감 대상","Due"):t("측정","Measured")} <strong style={{color:C.text1}}>{s.total}</strong></span>
+          {activeBasis==="due"&&<span>{t("완료","Done")} <strong style={{color:C.text1}}>{s.done}</strong></span>}
+          <span>{t("지연","Late")} <strong style={{color:C.redDk}}>{s.late}</strong></span>
+          {activeBasis==="due"&&<span>{t("미측정","Open")} <strong style={{color:A.rose.tx}}>{s.open}</strong></span>}
+          {s.reference>0&&<span>{t("최초 측정","Initial")} <strong style={{color:A.blue.tx}}>{s.reference}</strong></span>}
+          {activeBasis==="done"&&<span>{t("품목","Items")} <strong style={{color:C.text1}}>{s.items}</strong></span>}
+          <span style={{marginLeft:"auto"}}>{activeBasis==="due"?t("마지막 완료","Last completion"):t("마지막 측정","Last measured")} <strong style={{color:C.text1}}>{s.last||"—"}</strong></span>
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={C.charcoalMd} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{transform:open?"rotate(180deg)":"none"}}><path d="M6 9l6 6 6-6"/></svg>
+        </button>
+        {open&&<div className="responsive-table-scroll table-scroll-medium">
+          <table style={{width:"100%",minWidth:980,borderCollapse:"collapse",tableLayout:"fixed"}}>
+            <colgroup>{columns.map(([label,width],index)=><col key={`${label}${index}`} style={{width:`${width}%`}}/>)}</colgroup>
+            <thead><tr>{columns.map(([label,,column],index)=><th key={`${label}${index}`} style={th}>{column?filterHeader(label,column):null}</th>)}</tr></thead>
+            <tbody>{group.rows.map(row=>{const gap=gapOf(row);return <tr key={row.key} onClick={()=>onOpenXrf(row)} style={{background:C.card,cursor:"pointer",transition:"background .12s"}}
+              onMouseEnter={event=>{event.currentTarget.style.background=UI.hoverRow;}} onMouseLeave={event=>{event.currentTarget.style.background=C.card;}}>
+              <td style={td}><span style={{display:"inline-flex",minWidth:32,height:20,alignItems:"center",justifyContent:"center",borderRadius:UI.pill,background:C.charcoalBg,border:`1px solid ${C.bd2}`,fontWeight:750,color:C.text1}}>{row.pn}</span></td>
+              <td style={{...td,fontWeight:600}}><AutoFitText value={row.code} title={row.code} baseFontSize={11} minFontSize={7} align="center" style={{fontWeight:600,color:C.text3}}/></td>
+              <td style={{...td,textAlign:"left"}}><div style={{fontSize:12,fontWeight:600,color:C.text1,lineHeight:1.35,wordBreak:"keep-all"}}>{displayItemName(row.item,lang)||"—"}</div>
+                {(lang!=="en"&&row.item.nameEn||isRetiredHistoryItem(row.item))&&<div style={{marginTop:2,fontSize:10,color:C.text2}}>{[lang==="en"?"":row.item.nameEn,isRetiredHistoryItem(row.item)?t("단종·대체 품목","Retired item"):""].filter(Boolean).join(" · ")}</div>}</td>
+              <td style={td}>{row.dept}</td>
+              <td style={td}>{cycleText(row)}</td>
+              <td style={td}>{row.due||"—"}</td>
+              <td style={{...td,fontWeight:700,color:C.text1}}>{row.done||"—"}{row.attempts.length>1&&<div style={{marginTop:2,fontSize:9.5,fontWeight:500,color:C.text4}} title={row.attempts.map(m=>dateOnly(m.date)).join(", ")}>{t(`외 ${row.attempts.length-1}회 측정`,`+${row.attempts.length-1} more`)}</div>}</td>
+              <td style={{...td,fontWeight:600,color:gap>0?C.red:C.text3}}>{gapText(row)}</td>
+              <td style={td}>{statusBadge(row)}</td>
+              <td style={td}><Chip v={row.xrf} result/></td>
+              <td style={td}><DetailArrowButton title={t("XRF 분석에서 보기","Open in XRF Analysis")}/></td>
+            </tr>;})}</tbody>
+          </table>
+        </div>}
+      </section>;
+    })}
+    </div>
+  </div>;
 }
 
 export default function App(){
@@ -8468,8 +8981,9 @@ export default function App(){
     if(isInitial){
       const initialRisk=evaluateInitialRisk(measurementBase,targetItem.crLevel,isEquipmentItem(targetItem));
       finalRisk=initialRisk.finalRisk || "—";
-      cycle=initialRisk.cycle;
-      cycleMonths=initialRisk.cycleMonths;
+      const registered=registeredCycleOf(targetItem);
+      cycle=!isEquipmentItem(targetItem)&&registered!=="Not Available"?registered:initialRisk.cycle;
+      cycleMonths=cycleMonthsFromCycle(cycle);
     }
     const policyApproval=deriveInitialApprovalStatus({elements:result.elements||{},xrfResult,xrfRemeasureRequired,precisionRequired});
     const measurement={
@@ -10313,6 +10827,21 @@ export default function App(){
     return ()=>document.removeEventListener("pointerdown",closeOnOutsidePointer,true);
   },[precisionOpenFilter]);
   const gotoXrf=(code)=>{ setSelKey(code); setSelPeriodNum(null); setSelMeasurementId(null); setTab("xrf"); };
+  const gotoXrfFromHistory=(row)=>{
+    if(row.status==="substituted" && row.measurementId && row.substitutionEvent && allItems.some(i=>i.code===row.substitutePartNumber || (i.itemId && i.itemId===row.substitutionEvent.substituteItemId))){
+      handleOpenSubstituteResult({num:row.periodNo},row.substitutionEvent,row.measurementId);
+      return;
+    }
+    setSelPeriodPage(null);
+    setXrfDetailView("analysis");
+    // 단종·대체 품목은 XRF 화면에 복원 Pn이 없으므로 품목 화면만 엽니다.
+    const periodNo=isRetiredHistoryItem(row.item)||!Number.isInteger(row.periodNo) ? null : row.periodNo;
+    if(selKey!==row.code) pendingXrfNavigationRef.current={code:row.code,periodNo,measurementId:row.measurementId||null};
+    setSelKey(row.code);
+    setSelPeriodNum(periodNo);
+    setSelMeasurementId(row.measurementId||null);
+    setTab("xrf");
+  };
   const gotoPrecisionExceptionCase=(item,caseRow)=>{
     const measurementKey=String(caseRow?.key||caseRow?.measurement?.id||"").trim();
     setSelKey(item?.code||null);
@@ -10368,7 +10897,7 @@ export default function App(){
   const inp={padding:"8px 12px",border:`1px solid ${C.bd2}`,borderRadius:UI.rs,fontSize:12,outline:"none",background:C.card,color:C.text2,fontFamily:FONT_SANS};
   const fileInputOverlay={position:"absolute",inset:0,opacity:0,cursor:"pointer",width:"100%",height:"100%"};
   const uploadBoxStyle={position:"relative",display:"flex",alignItems:"center",justifyContent:"center",minHeight:52,border:`1px dashed ${C.bd2}`,background:C.card,color:C.text3,fontSize:12,fontWeight:600,cursor:"pointer",overflow:"hidden",textAlign:"center",padding:"0 12px",boxSizing:"border-box"};
-  const TABS=[{id:"list",l:"부자재 리스트"},{id:"xrf",l:"XRF 분석"},{id:"precision",l:"정밀분석"},{id:"risk",l:"위험도 현황"},{id:"reg",l:"품목 변경 관리"}];
+  const TABS=[{id:"list",l:"부자재 리스트"},{id:"xrf",l:"XRF 분석"},{id:"precision",l:"정밀분석"},{id:"risk",l:"위험도 현황"},{id:"reg",l:"품목 변경 관리"},{id:"history",l:"측정 이력"}];
   const fhp={filterState:fs,openFilter,onOpen:handleOpen,lang};
   const precisionFhp={filterState:precisionFilters,openFilter:precisionOpenFilter,onOpen:handlePrecisionFilterOpen,lang,balancedHeader:true,breakTwoWordEnglish:true};
   const precisionHasFilters=Object.values(precisionFilters).some(values=>values.length>0)||!!String(precisionSearch||"").trim();
@@ -10569,6 +11098,20 @@ export default function App(){
         .pill-btn:active{ filter:brightness(.95); }
         .pill-btn:disabled{ opacity:.45; cursor:not-allowed; filter:none; }
 
+        .registration-choice{
+          text-align:left; font:inherit; color:inherit; cursor:pointer;
+          background:${C.card}; border:2px solid ${C.bd};
+          transition:background .12s ease,border-color .12s ease;
+        }
+        .registration-choice:hover,
+        .registration-choice:active,
+        .registration-choice[aria-pressed="true"]{
+          background:${C.redBg}; border-color:${C.red};
+        }
+        .registration-choice:focus-visible{
+          outline:2px solid ${C.charcoal}; outline-offset:2px;
+        }
+
         .app-shell{
           width:min(100%, 1400px);
           margin:0 auto;
@@ -10653,6 +11196,7 @@ export default function App(){
           flex:0 0 auto;
           white-space:nowrap;
         }
+        .app-tabs button:hover{ border-bottom-color:${C.red} !important; }
         .app-main{
           padding-top:clamp(12px, 1.8vw, 20px);
           padding-bottom:clamp(12px, 1.8vw, 20px);
@@ -11152,6 +11696,8 @@ export default function App(){
             )}
           </div>
         )}
+
+        {tab==="history"&&<MeasurementHistoryTab items={VISUAL_UAT_MODE?allItems:realItems} measurementCount={VISUAL_UAT_MODE?null:dbCounts?.measurements} lang={lang} inp={inp} onOpenXrf={gotoXrfFromHistory}/>}
 
         {tab==="xrf"&&(
           <div>
@@ -11859,8 +12405,8 @@ export default function App(){
                         ["replacement","기존 품목 대체 등록","현재 사용 중인 품목을 새로운 품목으로 변경하거나 대체합니다."],
                         ["discontinue","기존 품목 단종 / 사용 중지","신규 품목 추가 없이 기존 품목의 사용 중지 또는 단종을 요청합니다."]
                       ].map(([key,title,desc])=>(
-                        <button key={key} onClick={()=>{setRegType(key);setRegStep(2);setReqUploadResult(emptyUploadedXrfResult());setReqUploadFileName("");clearRequestPhoto();}}
-                          style={{textAlign:"left",padding:"18px 18px",border:`2px solid ${regType===key?C.red:C.bd}`,background:regType===key?C.redBg:C.card,borderRadius:10,cursor:"pointer",minHeight:150}}>
+                        <button key={key} type="button" className="registration-choice" onClick={()=>{setRegType(key);setRegStep(2);setReqUploadResult(emptyUploadedXrfResult());setReqUploadFileName("");clearRequestPhoto();}}
+                          style={{padding:18,borderRadius:10,minHeight:150}}>
                           <div style={{fontSize:14,fontWeight:800,color:C.text1,marginBottom:8}}>{title}</div>
                           <div style={{fontSize:11,color:C.text3,lineHeight:1.7}}>{desc}</div>
                         </button>
@@ -11973,16 +12519,16 @@ export default function App(){
                   {regStep===3&&regType!=="discontinue"&&<div>
                     <div style={{fontSize:10,fontWeight:700,color:C.charcoalLt,letterSpacing:.6,textTransform:"uppercase",marginBottom:12}}>XRF 방식 선택</div>
                     <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:14,marginBottom:14}}>
-                      <div onClick={()=>setReqXrfMode("upload")} style={{border:`2px solid ${reqXrfMode==="upload"?C.red:C.bd}`,borderRadius:8,padding:"18px 20px",background:reqXrfMode==="upload"?C.redBg:C.card,cursor:"pointer"}}>
+                      <button type="button" className="registration-choice" aria-pressed={reqXrfMode==="upload"} onClick={()=>setReqXrfMode("upload")} style={{borderRadius:8,padding:"18px 20px"}}>
                         <div style={{fontSize:14,fontWeight:700,marginBottom:8}}>방식 A — XRF 사전 완료</div>
                         <div style={{fontSize:12,color:C.text3,lineHeight:1.75}}>XRF 원본 보고서가 이미 있을 때<br/>파일 업로드 → 값 추출 → 즉시 Risk 판정</div>
                         <div style={{marginTop:12,border:`1px dashed ${C.bd2}`,padding:"16px",textAlign:"center",background:C.bg,fontSize:12,color:C.text4}}>아래 업로드 영역에서 파일 선택</div>
-                      </div>
-                      <div onClick={()=>setReqXrfMode("request")} style={{border:`2px solid ${reqXrfMode==="request"?C.red:C.bd}`,borderRadius:8,padding:"18px 20px",background:reqXrfMode==="request"?C.redBg:C.card,cursor:"pointer"}}>
+                      </button>
+                      <button type="button" className="registration-choice" aria-pressed={reqXrfMode==="request"} onClick={()=>setReqXrfMode("request")} style={{borderRadius:8,padding:"18px 20px"}}>
                         <div style={{fontSize:14,fontWeight:700,marginBottom:8}}>방식 B — XRF 측정 의뢰</div>
                         <div style={{fontSize:12,color:C.text3,lineHeight:1.75}}>보고서가 없을 때<br/>의뢰서 작성 → 관리자 알림 → 측정 완료 후 판정</div>
                         <div style={{marginTop:12,padding:"16px",textAlign:"center",background:C.bg,fontSize:12,color:C.text4}}>Approval_Status = 보류</div>
-                      </div>
+                      </button>
                     </div>
                     {reqXrfMode==="upload"&&<div style={{display:"grid",gridTemplateColumns:"1.2fr .8fr",gap:12,padding:"12px",background:C.bg,border:`1px solid ${C.bd}`}}>
                       <div>
@@ -12034,7 +12580,7 @@ export default function App(){
                   </div>}
 
                   <div style={{display:"flex",justifyContent:"space-between",marginTop:18,paddingTop:14,borderTop:`1px solid ${C.bd}`}}>
-                    <button disabled={regStep===1} onClick={()=>setRegStep(s=>Math.max(1,s-1))} style={registrationButtonStyle("secondary",regStep===1)}>이전</button>
+                    <button disabled={regStep===1} onClick={()=>{if(regStep===2)setRegType(null);setRegStep(s=>Math.max(1,s-1));}} style={registrationButtonStyle("secondary",regStep===1)}>이전</button>
                     {regStep<requesterMaxStep&&<button disabled={regStep===1&&!regType} onClick={goNextRequesterStep} style={registrationButtonStyle("primary",regStep===1&&!regType)}>다음</button>}
                   </div>
                 </div>
@@ -12050,8 +12596,8 @@ export default function App(){
                         ["admin-replace","변경 / 대체 등록","기존 품목과 신규 대체품을 연결"],
                         ["admin-discontinue","단종 처리","기존 품목의 사용 중지 또는 이력 전환"]
                       ].map(([key,title,desc])=>(
-                        <button key={key} onClick={()=>{setRegType(key);setRegStep(1);setReqUploadResult(emptyUploadedXrfResult());setReqUploadFileName("");clearRequestPhoto();}}
-                          style={{textAlign:"left",padding:"16px",border:`1px solid ${C.bd}`,background:C.card,borderRadius:8,cursor:"pointer",minHeight:130}}>
+                        <button key={key} type="button" className="registration-choice" onClick={()=>{setRegType(key);setRegStep(1);setReqUploadResult(emptyUploadedXrfResult());setReqUploadFileName("");clearRequestPhoto();}}
+                          style={{padding:16,borderRadius:8,minHeight:130}}>
                           <div style={{fontSize:13,fontWeight:800,color:C.text1,marginBottom:8}}>{title}</div>
                           <div style={{fontSize:11,color:C.text3,lineHeight:1.65}}>{desc}</div>
                         </button>

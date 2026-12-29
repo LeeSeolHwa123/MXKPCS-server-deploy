@@ -59,7 +59,9 @@ function find(node, predicate) {
   if (predicate(node)) return node;
   return find(node.props?.children, predicate);
 }
-for (const tab of ["list", "xrf", "precision", "risk", "reg"]) {
+const expectedTabs = ["list", "xrf", "precision", "risk", "reg", "history"];
+assert.deepEqual(Array.from(markup.matchAll(/data-splash-tab="([^"]+)"/g), match => match[1]), expectedTabs);
+for (const tab of expectedTabs) {
   const menu = find(splash, node => node.type === "button" && node.props?.["data-splash-tab"] === tab);
   assert.ok(menu, `${tab} splash menu is missing`);
   menu.props.onClick();
