@@ -23,7 +23,7 @@ source+=`\nexport {
   buildRuntimeFromSharePoint,deriveReplacementRelations,deriveRuntimeWorkflow,applyCurrentRiskPolicy,applyPeriodBasedCategories,
   buildMeasurementHistory,historyRowsByMeasurement,historySummary,historyChartBar,historyMonthOf,historyFilterValues,historyRowMatchesFilters,
   historyGapText,historyDate,excelSafeCell,itemAllPeriods,isRetiredHistoryItem,isDiscontinueRequestItem,
-  isComplianceTarget,currentCompliancePeriod,openDuePeriodsInMonth,getCS,listNextDueValue,materialFilterValuesForItem,
+  sampleLabelListRows,workflowCaseForItem,isComplianceTarget,currentCompliancePeriod,openDuePeriodsInMonth,getCS,listNextDueValue,materialFilterValuesForItem,
   itemXrfDisplayPeriods,isPeriodOverdue,alignedMaterialScopes,canReceiveXrfMeasurement,
   analysisWorkflowSummary,xrfActionLabel,reportActionFor,reportRawRows,periodMeasurementsOf,parseUploadedXrfFile,revisionPartNumberMatches,revisionElementsComplete,revisionElementProblems,inspectUploadedReportIdentity,PeriodTable,ReportRevisionDialog
 };`;
@@ -237,6 +237,68 @@ function fixture(records,extra={}){
 const history=item=>app.buildMeasurementHistory([item]);
 const period=(list,pn)=>list.find(r=>r.pn===pn&&r.due);
 const ref=["2024-01-31","Initial",0,"ref"];
+// 실데이터와 동일한 변환 경로로 목록, 도래 차트와 라벨의 판정을 대조합니다.
+{
+  const master=(code,state,previous)=>({fields:{...items[1].fields,Title:"ITEM_"+code,field_1:code,
+    field_9:state,field_10:state!=="ReplacedOld",Replacement_Of:previous,Registered_Cycle:"Monthly"}});
+  const initial=row=>({fields:{Title:"R_"+row.fields.Title,field_1:row.fields.Title,
+    Measured_Date:iso(-2,1),field_3:"Initial",Period_No:0}});
+  const read=rows=>fromPayload({lists:{XRF_Items:rows,XRF_Measurements:rows.map(initial)}});
+  const a=master("A","ReplacedOld"),b=master("B","ReplacedOld","A"),c=master("C","NewReplacement","B");
+  const month=iso(1,1).slice(0,7);
+  function expected(rows,codes){
+    const active=app.alignedMaterialScopes(rows).operational;
+    assert.deepEqual(rows.filter(i=>app.materialFilterValuesForItem(i,"dueMonth").includes(month)).map(i=>i.code),codes);
+    assert.deepEqual(active.filter(i=>app.openDuePeriodsInMonth(i,month).length).map(i=>i.code),codes);
+    assert.deepEqual(app.sampleLabelListRows(active,rows,[month]).map(i=>i.code),codes);
+  }
+  for(const order of [[c,b,a],[c,a,b],[a,b,c],[a,c,b],[b,c,a],[b,a,c]]) expected(read(order),["C"]);
+  expected(read([a,b]),[]);
+  const inactive=master("STOP","ExistingActive");
+  inactive.fields.field_10=false;
+  expected(read([inactive]),[]);
+  const real=read([master("T-08","ExistingActive")]);
+  expected(real,["T-08"]);
+  assert.equal(app.workflowCaseForItem(real[0]),null);
+  const good=master("GOOD","ExistingActive");
+  const bad=master("BAD","ExistingActive");
+  expected(read([bad,structuredClone(bad),good]),["GOOD"]);
+  const collision=initial(bad);
+  const lists={XRF_Items:[bad,good],XRF_Measurements:[initial(good),collision,{fields:{...collision.fields,field_3:"Periodic",Period_No:1}}]};
+  const original=structuredClone(lists);
+  const result=fromPayload({lists});
+  expected(result,["GOOD"]);
+  assert.equal(app.canReceiveXrfMeasurement(result[0]),false);
+  assert.deepEqual(lists,original);
+  // 하나의 측정 ID가 두 품목에 걸쳐 중복된 경우 양쪽 모두 연결하지 않습니다.
+  const cross=structuredClone(lists);
+  cross.XRF_Measurements[2].fields.field_1=good.fields.Title;
+  expected(fromPayload({lists:cross}),[]);
+  const reg=master("NEW","NewItem");
+  const [unmeasured]=fromPayload({lists:{XRF_Items:[reg]}});
+  assert(app.canReceiveXrfMeasurement(unmeasured),"최초 등록은 계속 허용");
+  const [rejected]=read([inactive]);
+  expected([{...rejected,approvalStatus:"반려",precisionRequired:true}],["STOP"]);
+  for(const records of [
+    [[iso(-1,1),"Periodic",1]],[[iso(-1,1),"Retest",null]],
+    [["2026-02-30","Initial",0]],[[iso(1,1),"Initial",0]],
+    [ref,["2024-02-02","Initial",0]]
+  ]){
+    const item=fixture(records);
+    assert.equal(app.currentCompliancePeriod(item),null);
+    assert.equal(app.isComplianceTarget(item),false);
+    assert(!history(item).some(row=>row.due));
+  }
+  const recent=[iso(-2,1),"Initial",0];
+  const far=fixture([recent,[iso(-1,2),"Periodic",30]]);
+  assert.equal(app.currentCompliancePeriod(far).num,31);
+  assert.equal(app.itemAllPeriods(far).filter(p=>p.num>30&&!p.measured).length,24);
+  assert.equal(history(far).find(row=>row.pn==="P30").done,iso(-1,2));
+  const substituted=fixture([recent],{periodEvents:[{periodNo:30,eventType:"SUBSTITUTED",effectiveDate:iso(-1,3)}]});
+  assert.equal(app.currentCompliancePeriod(substituted).num,31);
+  assert.equal(app.itemAllPeriods(substituted).filter(p=>p.num>30&&!p.measured).length,24);
+  assert(app.itemAllPeriods(fixture([recent,[iso(-1,2),"Periodic",999999999]])).length<100);
+}
 const endMonth=fixture([ref,["2024-02-29","Periodic",1,"one"],["2024-03-01","Retest",1,"again","one"],["2024-04-01","Periodic",2]]);
 const endRows=history(endMonth);
 assert.equal(period(endRows,"P1").due,"2024-02-29");
@@ -275,7 +337,9 @@ assert.deepEqual(app.buildMeasurementHistory(null),[]);
 assert.deepEqual(history(fixture([])),[]);
 for(const bad of ["2025-02-29","2024-04-31","2024-13-02","invalid","",null]){
   assert.equal(app.historyDate(bad),null);
-  const invalid=history(fixture([ref,[bad,"Periodic",1]]));
+  const invalidItem=fixture([ref,[bad,"Periodic",1]]);
+  const invalid=history(invalidItem);
+  assert.equal(app.itemAllPeriods(invalidItem)[1].measured,null);
   assert.equal(period(invalid,"P1").status,"overdue");
   assert.equal(app.historyRowsByMeasurement(invalid).length,1);
   assert.deepEqual(history(fixture([[bad,"Initial",0]])),[]);

@@ -4,7 +4,7 @@ import { assessReportIdentity, reportIdentityMessage, reportIdentifiersFromGrid,
 
 const TODAY = new Date();
 TODAY.setHours(0,0,0,0);
-const TODAY_STR = [
+let TODAY_STR = [
   TODAY.getFullYear(),
   String(TODAY.getMonth()+1).padStart(2,"0"),
   String(TODAY.getDate()).padStart(2,"0")
@@ -448,8 +448,9 @@ const ITEM_NAME_EN_FALLBACKS = Object.freeze({
 // Microsoft Graph용 Client Secret은 서버 환경변수에만 보관합니다.
 const XRF_SHAREPOINT_API = "/api/xrf-sharepoint";
 
-async function fetchSharePointBootstrap(){
+async function fetchSharePointBootstrap(signal){
   const response=await fetch(XRF_SHAREPOINT_API,{
+    signal,
     method:"GET",
     headers:{"Accept":"application/json"},
     cache:"no-store"
@@ -704,9 +705,12 @@ function decorateRuntimeItemWithMeasurements(baseItem,itemId,measurementMap){
     .filter(m=>String(m?.itemId||m?.Item_ID||"").trim()===String(itemId||"").trim())
     .sort((a,b)=>measurementSortValue(a).localeCompare(measurementSortValue(b)));
 
-  const initial=measurements.find(m=>normalizeMeasurementRole(m?.role||m?.measurementRole)==="Initial")
-    || measurements[0]
-    || null;
+  // P1이나 재측정을 최초 측정으로 대체하지 않습니다. 구형 무역할 R은 명시적인 0만 인정합니다.
+  const references=measurements.filter(m=>m.role==="Initial" || (!m.role && m.periodNo===0));
+  const initial=references.length===1 ? references[0] : null;
+  const referenceIssue=references.length>1 ? "최초 측정 중복"
+    : measurements.length && !initial ? "최초 측정 누락"
+    : initial && !historyDate(initial.date) ? "최초 측정일 오류" : null;
   const latest=measurements[measurements.length-1]||null;
   const localMap=Object.fromEntries(measurements.map(m=>[m.id,m]));
   const history=measurements.map(m=>({
@@ -766,6 +770,7 @@ function decorateRuntimeItemWithMeasurements(baseItem,itemId,measurementMap){
     ...baseItem,
     itemId:itemId||baseItem?.itemId||null,
     __measurementMap:localMap,
+    __referenceIssue:referenceIssue,
     firstDate:initial?.date||baseItem?.firstDate||null,
     lastMeasured:latest?.date||null,
     firstMeasurementId:initial?.id||null,
@@ -1138,6 +1143,16 @@ function buildSharePointPrecisionExceptionOverrides(exceptionRows,precisionOverr
   return output;
 }
 
+function duplicateSharePointKeys(rows,field){
+  const seen=new Set(),duplicates=new Set();
+  for(const row of rows){
+    const key=String(sharePointFields(row)[field]||"").trim().toUpperCase();
+    if(!key) continue;
+    if(seen.has(key)) duplicates.add(key);
+    seen.add(key);
+  }
+  return duplicates;
+}
 function buildRuntimeFromSharePoint(payload){
   const lists=payload?.lists||{};
   const itemRows=lists.XRF_Items||lists.items||[];
@@ -1148,10 +1163,45 @@ function buildRuntimeFromSharePoint(payload){
   const precisionElementRows=lists.XRF_PrecisionElementResults||lists.precisionElementResults||[];
   const precisionExceptionRows=lists.XRF_PrecisionExceptions||lists.precisionExceptions||[];
 
-  const measurementMap=buildSharePointMeasurementMap(measurementRows,elementRows);
-  const baseMasterItems=deriveReplacementRelations(buildSharePointMasterItems(itemRows,measurementMap,payload?.itemPhotos||{}));
+  // 같은 식별자를 가진 원본 중 하나를 임의 선택하면 다른 품목의 원소값이 연결될 수 있습니다.
+  const duplicateIds=duplicateSharePointKeys(itemRows,"Title");
+  const duplicateCodes=duplicateSharePointKeys(itemRows,"field_1");
+  // 동일한 SharePoint 행이 반복 전송된 경우에만 한 번 사용합니다.
+  const byMeasurementId=new Map(),ambiguous=new Set();
+  for(const row of measurementRows){
+    const key=String(sharePointFields(row).Title||"").trim().toUpperCase();
+    if(!key) continue;
+    const first=byMeasurementId.get(key);
+    if(!first) byMeasurementId.set(key,row);
+    else if(JSON.stringify(first)!==JSON.stringify(row)) ambiguous.add(key);
+  }
+  const conflicts=new Set(),blockedItems=new Set(),blockedCodes=new Set();
+  const uniqueItems=itemRows.filter(row=>{
+    const f=sharePointFields(row);
+    const id=String(f.Title||"").trim(),code=String(f.field_1||"").trim();
+    if(!duplicateIds.has(id.toUpperCase()) && !duplicateCodes.has(code.toUpperCase())) return true;
+    blockedItems.add(id);
+    blockedCodes.add(code.toUpperCase());
+    conflicts.add((code||id)+" (품목 중복)");
+    return false;
+  });
+  if(ambiguous.size){
+    for(const row of measurementRows){
+      const f=sharePointFields(row);
+      const key=String(f.Title||"").trim().toUpperCase();
+      if(!ambiguous.has(key)) continue;
+      blockedItems.add(String(f.field_1||"").trim());
+      byMeasurementId.delete(key);
+    }
+  }
+  const measurementMap=buildSharePointMeasurementMap(byMeasurementId.values(),elementRows);
+  const baseMasterItems=deriveReplacementRelations(buildSharePointMasterItems(uniqueItems,measurementMap,payload?.itemPhotos||{}));
   const masterItems=mergeSharePointRequestMetadata(baseMasterItems,requestRows,measurementMap);
-  const requestItems=buildSharePointRequestItems(requestRows,masterItems,measurementMap);
+  const requestItems=buildSharePointRequestItems(requestRows,masterItems,measurementMap)
+    .filter(item=>!blockedCodes.has(item.code.toUpperCase()));
+  for(const item of [...masterItems,...requestItems]){
+    if(blockedItems.has(item.itemId)) item.__referenceIssue="측정 ID 중복";
+  }
   const precisionHeaderOverrides=buildSharePointPrecisionOverrides(precisionRows,precisionElementRows);
   const precisionOverrides={
     ...precisionHeaderOverrides,
@@ -1161,6 +1211,7 @@ function buildRuntimeFromSharePoint(payload){
 
   return {
     items:masterItems,
+    conflicts:[...conflicts],
     requestItems,
     precisionOverrides,
     replacementHistory,
@@ -1424,12 +1475,13 @@ function deriveReplacementRelations(sourceItems){
       child.originCategory=child.originCategory || "new";
       child.originLifecycle=child.originLifecycle || "NewReplacement";
       // 대체 관계는 유지하되 이미 단종/취소된 자식 품목의 현재 Lifecycle을 다시 NewReplacement로 되돌리지 않습니다.
-      const terminalChild=["Discontinued","Cancelled"].includes(child.lifecycle);
+      const terminalChild=["Discontinued","Cancelled","ReplacedOld"].includes(child.lifecycle)
+        || relations.has(child.code);
       if(!terminalChild){
         child.category="new";
         child.categoryLabel="신규 등록";
         child.lifecycle="NewReplacement";
-        child.isCurrent=true;
+        child.isCurrent=child.isCurrent!==false;
       }else{
         child.isCurrent=false;
       }
@@ -1709,7 +1761,7 @@ function applyPeriodBasedCategories(items){
     next.originLifecycle=next.originLifecycle || next.lifecycle;
     if(!isNewNow && ["NewItem","NewReplacement"].includes(next.lifecycle)){
       next.lifecycle="ExistingActive";
-      next.isCurrent=true;
+      next.isCurrent=next.isCurrent!==false;
     }
     return next;
   });
@@ -2290,7 +2342,7 @@ function makeMockWorkflowItem(code,name,{xrf="OK",approvalStatus="승인",finalR
   } : (measured ? {id:latestId,date:measured,role:"Periodic",attemptNo:1,xrfWorst:xrf,xrfResult:xrf,approvalStatus,elements:mockElementSet(xrf==="NG"?"NG":xrf==="재측정 필요"?"REMEASURE":"OK")} : null);
   const hist=history.length ? history : (latest ? [{date:latest.date,id:latest.id,periodNo:1,label:"P1",measurementRole:latest.role,attemptNo:1,xrfWorst:xrf,xrfResult:xrf,approvalStatus,elements:latest.elements,status:"measured"}] : []);
   return {
-    code,name,nameEn:`Workflow mock ${code}`,dept:"Assembly",respDept:"PQE",type:"Auxiliary Materials",
+    __workflowMock:true,code,name,nameEn:`Workflow mock ${code}`,dept:"Assembly",respDept:"PQE",type:"Auxiliary Materials",
     materialCategory:"Plastic",materialState:"Solid",crType:"직접접촉+비잔류",crLevel:"M",
     approvalStatus,category:"existing",categoryLabel:"기존 품목",lifecycle:"ExistingActive",isCurrent:true,
     firstDate:"2026-02-28",cycleResetDate:"2026-02-28",cycle:"Semiannual",cycleMonths:6,finalRisk,
@@ -2362,7 +2414,7 @@ const MOCK_WORKFLOW_DB = {
 };
 
 function workflowCaseForItem(item){
-  if(!item?.code) return null;
+  if(!item?.code || !item.__workflowMock) return null;
   const rows=Object.values(MOCK_WORKFLOW_DB.analysisCases).filter(c=>c.itemCode===item.code);
   return rows.sort((a,b)=>Number(b.periodNo||0)-Number(a.periodNo||0))[0]||null;
 }
@@ -3014,7 +3066,7 @@ function riskBasisMeasurementOf(item){
   }
   // 구형 데이터에서 R ID 필드가 비어 있는 경우 Initial/periodNo=0 이력을 마지막 복구 경로로 사용합니다.
   const initialHistory=[...(item?.history||[])]
-    .filter(h=>Number(h?.periodNo)===0 || normalizeMeasurementRole(h?.measurementRole||h?.role)==="Initial")
+    .filter(h=>String(h?.periodNo??"").trim()==="0" || normalizeMeasurementRole(h?.measurementRole||h?.role)==="Initial")
     .sort((a,b)=>String(a?.date||"").localeCompare(String(b?.date||"")));
   for(const row of initialHistory){
     const measurement=measurementById(item,row?.id||row?.measurementId);
@@ -3083,10 +3135,21 @@ function isHistoryRecordItem(item){
     || approvalKey==="cancelled"
     || processKey==="reverted";
 }
+function isCurrentForMeasurement(item){
+  // 구형 반려·정밀분석 진행 건은 Is_Current=false여도 확정된 주기를 유지합니다.
+  return item?.isCurrent!==false || Boolean(hasRegisteredXrfCycle(item) &&
+    (approvalFilterKey(item.approvalStatus)==="rejected" || item.precisionRequired ||
+      item.__workflow?.precision?.required || item.__workflow?.stage?.startsWith("PRECISION_")));
+}
+function measurementScheduleIssue(item){
+  if(item?.__referenceIssue) return item.__referenceIssue;
+  if(item?.firstMeasurementId && item.__measurementMap && item.firstDate>TODAY_STR) return "최초 측정일이 미래";
+  return null;
+}
 function isOperationalManagedItem(item){
   return !!item
     && !isHistoryRecordItem(item)
-    && item.isCurrent!==false;
+    && isCurrentForMeasurement(item);
 }
 function alignedMaterialScopes(items){
   const rows=Array.isArray(items) ? items : [];
@@ -3192,11 +3255,11 @@ function isEquipmentItem(item){
   return normalizeItemType(item?.type)==="Facility";
 }
 function hasActiveXrfCycleDefinition(item){
-  return !!item && !isHistoryRecordItem(item) && !isEquipmentItem(item) && hasRegisteredXrfCycle(item);
+  return isOperationalManagedItem(item) && !measurementScheduleIssue(item) && !isEquipmentItem(item) && hasRegisteredXrfCycle(item);
 }
 function canReceiveXrfMeasurement(item){
   // 최초 측정과 R 재측정은 위험도 및 주기가 확정되기 전에도 가능합니다.
-  return !!item && !isHistoryRecordItem(item) && !itemHasConfirmedPrecisionCycleStopResult(item);
+  return isOperationalManagedItem(item) && !measurementScheduleIssue(item) && !itemHasConfirmedPrecisionCycleStopResult(item);
 }
 function isComplianceTarget(item){
   return hasActiveXrfCycleDefinition(item) && !itemHasConfirmedPrecisionCycleStopResult(item);
@@ -3543,7 +3606,8 @@ function parseISODate(s){
   if(!s) return null;
   const [y,m,d]=String(s).slice(0,10).split("-").map(Number);
   if(!y||!m||!d) return null;
-  return new Date(y,m-1,d);
+  const value=new Date(y,m-1,d);
+  return value.getFullYear()===y && value.getMonth()===m-1 && value.getDate()===d ? value : null;
 }
 function fmtISODate(d){
   if(!d) return null;
@@ -3662,7 +3726,7 @@ function dateLte(a,b){ return !dateGt(a,b); }
 function collectPeriodMeasurements(item){
   const map=new Map();
   const add=(date,id,status,role,attemptNo,periodNo=null)=>{
-    const d=String(date||"").slice(0,10);
+    const d=historyDate(date);
     if(!d) return;
     // 재측정(Retest)은 동일 Pn의 판정 보완이므로 다음 Pn 이행 실적으로 소비하지 않습니다.
     // 과거 데이터의 Cycle_Reset은 별도 기준점으로 쓰지 않고, R 이후 실제 XRF 측정 1건으로만 취급합니다.
@@ -3724,7 +3788,7 @@ function buildRollingPeriods(item){
 
   const months=cycleMonthsOf(item);
   const baseDate=String(fromDbReference.referenceDate || fromDbReference.date || item?.firstDate || "").slice(0,10);
-  if(!months || !baseDate) return fromDb;
+  if(!months || !historyDate(baseDate)) return fromDb;
 
   const riskCycle=itemCycleFromRisk(item);
   const isAnnual=months===12;
@@ -3795,7 +3859,17 @@ function buildRollingPeriods(item){
   // 부자재 리스트의 이행 현황은 현재 구간에서 항상 4개의 실제 주기 원을 보여 줍니다.
   // 이미 측정된 미래 주기는 여유분으로 세지 않고, 미측정 미래 Pn을 월간 24개/그 외 4개 확보합니다.
   const requiredFuturePeriods=months===1 ? 24 : 4;
-  const periodLimit=Math.max(60,Math.ceil(elapsedMonths/months)+requiredFuturePeriods+2);
+  const elapsedPeriods=Math.ceil(elapsedMonths/months);
+  // 이미 배정된 먼 회차와 대체 이력까지 확인합니다. 과거의 900001+ 보조 번호 등은
+  // 기간을 무한히 늘리지 않도록 현재 이후 100년 이내에서만 일정으로 펼칩니다.
+  const lastSupported=elapsedPeriods+Math.floor(1200/months);
+  let lastAssigned=0;
+  for(const n of explicitMeasurementsByPeriod.keys()) if(n<=lastSupported) lastAssigned=Math.max(lastAssigned,n);
+  for(const event of item.periodEvents||[]){
+    const n=Number(event.periodNo);
+    if(n>lastAssigned && n<=lastSupported && activePeriodSubstitution(item,n)) lastAssigned=n;
+  }
+  const periodLimit=Math.max(60,Math.max(elapsedPeriods,lastAssigned)+requiredFuturePeriods+measurements.length+2);
 
   for(let n=1;n<=periodLimit;n++){
     const prevDue=n===1 ? baseDate : addMonthsISO(baseDate,months*(n-1));
@@ -3902,17 +3976,16 @@ function buildRollingPeriods(item){
         : `R 등록일 ${baseDate} 기준 ${CYCLE_KO[riskCycle]||riskCycle} 고정 주기`
     });
 
-    if(!dateGt(TODAY_STR,due) && hits.length===0) futureOpenCount++;
-    if(months===1){
-      if(out.length>=25 && futureOpenCount>=requiredFuturePeriods) break;
-    }else if(out.length>=5 && futureOpenCount>=requiredFuturePeriods) break;
+    if(measured || substitutionEvent) futureOpenCount=0;
+    else if(!dateGt(TODAY_STR,due)) futureOpenCount++;
+    if(n>=lastAssigned && futureOpenCount>=requiredFuturePeriods) break;
   }
   return out;
 }
 
 function truncateTerminalLifecyclePeriods(item,periods){
   // 반려/정밀분석 과정에서 Is_Current가 false로 저장됐더라도 유효 주기가 있으면 XRF 측정은 계속합니다.
-  const terminal=isHistoryRecordItem(item) || (item?.isCurrent===false && !hasRegisteredXrfCycle(item));
+  const terminal=isHistoryRecordItem(item) || !isCurrentForMeasurement(item);
   if(!terminal) return periods||[];
   // 종료 전 빈 회차도 미이행이나 측정 대상으로 복원하지 않습니다.
   return (periods||[]).filter(p=>p?.isReference || Number(p?.num)===0 || p?.measured);
@@ -4102,7 +4175,7 @@ function summarizePrecisionCases(rows=[]){
 function itemXrfDisplayPeriods(item){
   // 단종·대체 전 실적의 원래 마감일을 XRF 상세와 측정 이력에 동일하게 표시합니다.
   // 조회용 사본에서만 주기를 복원하고 원본 상태로 미측정 회차를 제거합니다.
-  const base=isRetiredHistoryItem(item)
+  const base=isRetiredHistoryItem(item) || !isCurrentForMeasurement(item)
     ? truncateTerminalLifecyclePeriods(item,itemAllPeriods({...item,lifecycle:"ExistingActive",category:"existing",isCurrent:true}))
     : itemAllPeriods(item);
   if(!item || isDiscontinueRequestItem(item)) return base;
@@ -8576,7 +8649,7 @@ function sampleLabelListRows(items,source,months=[]){
   return sortSampleLabelRows(rows);
 }
 
-function SampleLabelTab({items:operational,buckets,lang="ko",inp,filtered=[],selected=[],dueMonthsFilter=[],initialSource="month"}){
+function SampleLabelTab({items:operational,buckets,lang="ko",inp,filtered=[],selected=[],dueMonthsFilter=[],initialSource="month",checkData}){
   const items=useMemo(()=>operational.filter(i=>i.code && isComplianceTarget(i) && isOperationalManagedItem(i) && !isDiscontinueRequestItem(i)),[operational]);
   const [source,setSource]=useState(initialSource);
   const filteredRows=useMemo(()=>sampleLabelListRows(items,filtered,dueMonthsFilter),[items,filtered,dueMonthsFilter]);
@@ -8677,10 +8750,28 @@ function SampleLabelTab({items:operational,buckets,lang="ko",inp,filtered=[],sel
   const matches=needle?items.filter(item=>!rowItemKeys.has(materialListSelectionKey(item))&&nextDueOfItem(item)
     &&[item.code,item.name,item.nameEn,item.dept].filter(Boolean).join(" ").toLocaleLowerCase("ko-KR").includes(needle)).slice(0,8):[];
   const [readyHtml,setReadyHtml]=useState("");
-  const canPrint=!!picked.length&&!reading&&readyHtml===sheetHtml;
-  const print=()=>{
+  const [checking,setChecking]=useState(false);
+  const canPrint=!!picked.length&&!reading&&!checking&&readyHtml===sheetHtml;
+  const print=async()=>{
     const frame=frameRef.current?.contentWindow;
     if(!canPrint || !frame) return;
+    const readVersion=readIdRef.current;
+    if(checkData){
+      setChecking(true);
+      setMessage(prev=>prev?.print ? null : prev);
+      let status;
+      try{ status=await checkData(); }
+      finally{ setChecking(false); }
+      if(status==="failed" || status==="cancelled") return;
+      if(!frameRef.current) return;
+      if(status!=="same" || frameRef.current.srcdoc!==sheetHtml || readIdRef.current!==readVersion){
+        const changed=status==="changed" || status==="same";
+        setMessage({print:true,error:true,text:changed
+          ? t("목록이 변경되었습니다. 미리보기를 확인한 후 다시 인쇄하세요.","List changed. Check the preview and print again.")
+          : t("최신 목록을 확인할 수 없습니다. 잠시 후 다시 시도하세요.","Cannot verify the latest list. Please retry.")});
+        return;
+      }
+    }
     try{ frame.focus();frame.print(); }
     catch{ setMessage({error:true,text:t("인쇄 창을 열 수 없습니다. 브라우저 설정을 확인하세요.","Unable to print. Check browser settings.")}); }
   };
@@ -8867,36 +8958,75 @@ export default function App(){
   const currentUserRole="admin"; // 실제 연동 시 로그인 사용자 또는 권한 그룹으로 치환
   const isAdminUser=currentUserRole==="admin";
 
-  const reloadSharePointDb=useCallback(async()=>{
-    setDbLoading(true);
-    setDbError("");
+  const [dayKey,setDayKey]=useState(TODAY_STR);
+  const [dbConflicts,setDbConflicts]=useState([]);
+  const [refreshFailed,setRefreshFailed]=useState(false);
+  const dbSnapshot=useRef(null);
+  const readVersion=useRef(0);
+  const writesPending=useRef(0);
+  const backgroundRead=useRef(null);
+  const cancelBackgroundRead=useCallback(()=>{
+    backgroundRead.current?.controller.abort();
+    backgroundRead.current=null;
+  },[]);
+
+  const reloadSharePointDb=useCallback(async({background=false,signal}={})=>{
+    if(!background){
+      cancelBackgroundRead();
+      setDbLoading(true);
+      setDbError("");
+    }
+    const version=++readVersion.current;
+    const obsolete=()=>signal?.aborted || version!==readVersion.current;
     try{
-      const payload=await fetchSharePointBootstrap();
+      const payload=await fetchSharePointBootstrap(signal);
+      if(obsolete()) return "cancelled";
+      const lists=payload.lists;
+      if(background && (!lists || dbSnapshot.current.keys.some(key=>!Array.isArray(lists[key])
+          || (payload.counts?.[key]!=null && payload.counts[key]!==lists[key].length)))){
+        throw new Error("SharePoint 응답에 누락된 목록 또는 행이 있습니다.");
+      }
+      const signature=JSON.stringify(lists);
+      setRefreshFailed(false);
+      if(background && dbSnapshot.current.signature===signature) return "same";
       const runtime=buildRuntimeFromSharePoint(payload);
+      dbSnapshot.current={signature,keys:Object.keys(lists).filter(key=>Array.isArray(lists[key]))};
       setSharePointItems(runtime.items);
       setRequestItems(runtime.requestItems);
       setPrecisionOverrides(runtime.precisionOverrides);
       setSharePointReplacementHistory(runtime.replacementHistory||[]);
-      setApprovalOverrides({});
-      setItemOverrides({});
+      if(!background){
+        setApprovalOverrides({});
+        setItemOverrides({});
+      }
+      setDbConflicts(runtime.conflicts);
       setDbCounts(runtime.counts);
+      return "changed";
     }catch(error){
-      console.error(error);
-      setDbError(error?.message||String(error));
+      if(obsolete()) return "cancelled";
+      if(background) setRefreshFailed(true);
+      else{
+        console.error(error);
+        setDbError(error?.message||String(error));
+      }
+      return "failed";
     }finally{
-      setDbLoading(false);
+      if(!background && !obsolete()) setDbLoading(false);
     }
-  },[]);
+  },[cancelBackgroundRead]);
 
   useEffect(()=>{
     reloadSharePointDb();
-  },[reloadSharePointDb]);
+    return ()=>{readVersion.current++;cancelBackgroundRead();};
+  },[reloadSharePointDb,cancelBackgroundRead]);
 
   const persistSharePointAction=useCallback(async(action,payload,{reload=true,silent=false}={})=>{
     if(VISUAL_UAT_MUTATION_ACTIONS.has(action) && containsVisualUatReference(payload)){
       if(typeof window!=="undefined") window.alert(VISUAL_UAT_READ_ONLY_MESSAGE);
       return null;
     }
+    cancelBackgroundRead();
+    writesPending.current++;
     try{
       const result=await mutateSharePoint(action,payload);
       if(reload) await reloadSharePointDb();
@@ -8906,8 +9036,10 @@ export default function App(){
       if(!silent && typeof window!=="undefined") window.alert(error?.message||String(error));
       if(reload) await reloadSharePointDb();
       return null;
+    }finally{
+      writesPending.current--;
     }
-  },[reloadSharePointDb]);
+  },[reloadSharePointDb,cancelBackgroundRead]);
 
   // UI 언어는 표시 계층에서만 변환합니다. 데이터값/필터값/Workflow 비교값은 한국어 원본을 유지합니다.
   useEffect(()=>{
@@ -8983,10 +9115,10 @@ export default function App(){
       return itemOverrides[key] ? {...item, ...itemOverrides[key], _sourceCode:key} : item;
     }),
     ...(ENABLE_WORKFLOW_MOCK_DATA ? MOCK_WORKFLOW_ITEMS : [])
-  ]).map(applyCurrentRiskPolicy)),[requestItems,sharePointItems,itemOverrides]);
+  ]).map(applyCurrentRiskPolicy)),[requestItems,sharePointItems,itemOverrides,dayKey]);
   const visualUatBaseItems=useMemo(()=>VISUAL_UAT_MODE
     ? applyPeriodBasedCategories(deriveReplacementRelations(VISUAL_UAT_ALL_ITEMS).map(applyCurrentRiskPolicy))
-    : [],[]);
+    : [],[dayKey]);
   const baseItems=useMemo(()=>[...realBaseItems,...visualUatBaseItems],[realBaseItems,visualUatBaseItems]);
   const runtimePrecisionOverrides=useMemo(()=>VISUAL_UAT_MODE
     ? {...precisionOverrides,...VISUAL_UAT_PRECISION_OVERRIDES}
@@ -11530,6 +11662,78 @@ export default function App(){
   const selectedReplacementTarget = selectableExistingItems.find(i=>i.code===reqForm.replacementTargetCode);
   const selectedDiscontinueTarget = selectableExistingItems.find(i=>i.code===reqForm.discontinueTargetCode);
 
+  // 자정과 절전 복귀 시 기준일만 바꾸어 필터, 입력 중인 값, 파일 선택을 유지합니다.
+  const syncDay=useCallback(()=>{
+    const now=new Date();
+    now.setHours(0,0,0,0);
+    TODAY.setTime(now.getTime());
+    TODAY_STR=fmtISODate(TODAY);
+    setDayKey(TODAY_STR);
+    return TODAY_STR;
+  },[]);
+  useEffect(()=>{
+    let timer;
+    const schedule=()=>{
+      clearTimeout(timer);
+      syncDay();
+      const midnight=new Date();
+      midnight.setHours(24,0,0,0);
+      timer=setTimeout(schedule,Math.max(1,midnight.getTime()-Date.now()));
+    };
+    schedule();
+    window.addEventListener("focus",schedule);
+    window.addEventListener("pageshow",schedule);
+    document.addEventListener("visibilitychange",schedule);
+    return ()=>{
+      clearTimeout(timer);
+      window.removeEventListener("focus",schedule);
+      window.removeEventListener("pageshow",schedule);
+      document.removeEventListener("visibilitychange",schedule);
+    };
+  },[syncDay]);
+
+  // 조회 화면에서만 DB를 재확인합니다. 화면 이동, 편집, 저장 시 진행 중인 조회는 폐기합니다.
+  const canRefresh=entered && !!dbCounts && ["list","label","history"].includes(tab) && !dbLoading && !dbError
+    && !itemEditOpen && !revision && !measurementSavePending && !registrationSavePending && !reportReading;
+  const refreshIfSafe=useCallback(()=>{
+    if(!canRefresh || writesPending.current || precisionSaveTimerRef.current.size || measurementSavePendingRef.current || registrationSavePendingRef.current) return "busy";
+    if(backgroundRead.current) return backgroundRead.current.promise;
+    const controller=new AbortController();
+    const promise=reloadSharePointDb({background:true,signal:controller.signal}).finally(()=>{
+      if(backgroundRead.current?.controller===controller) backgroundRead.current=null;
+    });
+    backgroundRead.current={controller,promise};
+    return promise;
+  },[canRefresh,reloadSharePointDb]);
+  const viewKey=entered ? tab+"|"+dayKey : "";
+  const previousView=useRef(viewKey);
+  useLayoutEffect(()=>{
+    const viewChanged=previousView.current!==viewKey;
+    previousView.current=viewKey;
+    if(!canRefresh) return;
+    const refresh=()=>{if(!document.hidden) refreshIfSafe();};
+    // 최초 로딩이나 저장 직후 전체 조회가 이미 끝난 경우 같은 요청을 반복하지 않습니다.
+    if(viewChanged) refresh();
+    window.addEventListener("focus",refresh);
+    window.addEventListener("pageshow",refresh);
+    document.addEventListener("visibilitychange",refresh);
+    return ()=>{
+      cancelBackgroundRead();
+      window.removeEventListener("focus",refresh);
+      window.removeEventListener("pageshow",refresh);
+      document.removeEventListener("visibilitychange",refresh);
+    };
+  },[canRefresh,viewKey,refreshIfSafe,cancelBackgroundRead]);
+  const checkLabelData=async()=>{
+    if(syncDay()!==dayKey) return "changed";
+    const status=await refreshIfSafe();
+    return syncDay()!==dayKey ? "changed" : status;
+  };
+  const scheduleIssues=useMemo(()=>[...new Set([...dbConflicts,...realItems.flatMap(item=>{
+    const issue=measurementScheduleIssue(item);
+    return issue ? [item.code+" ("+issue+")"] : [];
+  })])],[dbConflicts,realItems]);
+
   if(!entered){
     return <SplashScreen onSelectTab={(nextTab)=>{setLabelStart("month");setTab(nextTab);setEntered(true);}} lang={lang} onLang={setLang}/>;
   }
@@ -12054,6 +12258,14 @@ export default function App(){
       )}
 
       <div className="app-shell app-main">
+        {refreshFailed&&<div role="alert" style={{marginBottom:10,color:C.redDk,fontSize:12}}>
+          {lang==="en"?"Refresh failed. Showing the last loaded data.":"최신 데이터를 확인할 수 없어 마지막 조회 결과를 표시합니다."}
+          <button type="button" onClick={refreshIfSafe} disabled={!canRefresh} style={{marginLeft:8}}>{lang==="en"?"Retry":"다시 시도"}</button>
+        </div>}
+        {scheduleIssues.length>0&&<details style={{marginBottom:10,color:C.redDk,fontSize:12}}>
+          <summary style={{cursor:"pointer"}}>{lang==="en"?"Schedules on hold":"자동 일정 산출 보류"} ({scheduleIssues.length})</summary>
+          <div style={{marginTop:6,overflowWrap:"anywhere"}}>{scheduleIssues.join(" · ")}</div>
+        </details>}
 
         {tab==="list"&&(
           <div>
@@ -12277,7 +12489,7 @@ export default function App(){
         )}
 
         {tab==="label"&&<SampleLabelTab items={materialScopes.operational} buckets={dash.buckets} lang={lang} inp={inp}
-          filtered={filtered} selected={selectedListItems} dueMonthsFilter={fs.dueMonth} initialSource={labelStart}/>}
+          filtered={filtered} selected={selectedListItems} dueMonthsFilter={fs.dueMonth} initialSource={labelStart} checkData={checkLabelData}/>}
 
         {tab==="history"&&<MeasurementHistoryTab items={VISUAL_UAT_MODE?allItems:realItems} measurementCount={VISUAL_UAT_MODE?null:dbCounts?.measurements} lang={lang} inp={inp} onOpenXrf={gotoXrfFromHistory}/>}
 
