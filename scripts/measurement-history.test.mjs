@@ -17,6 +17,8 @@ const sourcePath=path.join(projectRoot,"app.jsx");
 const url=name=>pathToFileURL(require.resolve(name)).href;
 let source=(await fs.readFile(sourcePath,"utf8")).replace('from "react"',`from "${url("react")}"`).replace('from "xlsx"',`from "${url("xlsx")}"`);
 source=source.replace('from "./lib/xrf-identity.js"',`from "${pathToFileURL(path.join(projectRoot,"lib","xrf-identity.js")).href}"`);
+// Static markup has no layout. Let AutoFitText defer its DOM measurements during SSR.
+source=source.replace("useLayoutEffect, useCallback","useEffect as useLayoutEffect, useCallback");
 source+=`\nexport {
   buildRuntimeFromSharePoint,deriveReplacementRelations,deriveRuntimeWorkflow,applyCurrentRiskPolicy,applyPeriodBasedCategories,
   buildMeasurementHistory,historyRowsByMeasurement,historySummary,historyChartBar,historyMonthOf,historyFilterValues,historyRowMatchesFilters,
@@ -345,6 +347,43 @@ assert.equal(app.reportActionFor(monthly,pastDue[0],[{...needsRetest,role:"Retes
 assert.equal(app.reportActionFor({...monthly,registeredCycle:"Annual"},pastDue[0],[finalOK]),"additional");
 assert.equal(app.reportActionFor(monthly,{num:0,isReference:true},[needsRetest]),"retest");
 assert.equal(app.reportActionFor(monthly,{num:0,isReference:true},[finalOK]),"");
+
+// Render the real cells, including multiple report attempts in the same period.
+{
+  const period={...pastDue[0],num:1,due:"2025-01-21",measurementId:null,measurementIds:[]};
+  const report=(id,date,attached)=>({...finalOK,id,date,periodNo:1,...(attached?{sourceFileName:id+".xls",sourceFileUrl:"https://example.invalid/"+id}:{})});
+  const one=report("TEST-A","2025-01-10",true),two=report("TEST-B","2025-01-11",false);
+  const render=(history,props={},p=period)=>{
+    const item={...monthly,history,latest:null,__measurementMap:Object.fromEntries(history.map(m=>[m.id,m]))};
+    return renderToStaticMarkup(React.createElement(app.PeriodTable,{item,periods:[p],onUpload:()=>{},onRevise:()=>{},...props}));
+  };
+  const rows=html=>[...html.matchAll(/<tr[^>]*>(.*?)<\/tr>/gs)].slice(1)
+    .map(m=>[...m[1].matchAll(/<td\b[^>]*>(.*?)<\/td>/gs)].map(cell=>cell[1]));
+  const multiple=render([one,two]);
+  assert.match(multiple,/XRF 보고서 첨부<\/th><th[^>]*>재첨부<\/th>/);
+  const [first,second]=rows(multiple);
+  assert.equal(first.length,7);
+  assert.equal(second.length,2);
+  assert.match(multiple,/rowSpan="2"/i);
+  assert.match(first[5],/XRF 보고서 보기/);
+  assert.doesNotMatch(first[5],/data-report-action/);
+  assert.match(first[6],/data-report-action="replace".*TEST-A.*보고서 재첨부.*<svg/);
+  assert.match(second[0],/data-report-action="upload".*TEST-B.*원본 첨부.*<svg/);
+  assert.doesNotMatch(second[1],/button|input/);
+  const [open]=rows(render([]));
+  assert.match(open[5],/data-report-action="upload".*XRF 보고서 첨부.*<svg/);
+  assert.doesNotMatch(open[6],/button|input/);
+  assert.match(render([one],{lang:"en"}),/Attach XRF Report<\/th><th[^>]*>Replace<\/th>.*View XRF report.*Replace report/);
+  assert.match(render([one],{busy:true}),/data-report-action="replace"[^>]*disabled/);
+  assert.doesNotMatch(render([one,two],{onUpload:null,onRevise:null}),/type="file"/);
+  assert.doesNotMatch(render([one],{item:{...monthly,history:[one],lifecycle:"Discontinued"}}),/type="file"/);
+  const substitute=render([],{},{...period,substitutionEvent:{linkedMeasurement:one,substitutePartNumber:"T-901"}});
+  assert.match(substitute,/XRF 보고서 보기.*T-901.*결과 보기/);
+  assert.doesNotMatch(substitute,/type="file"/);
+  const [retest]=rows(render([{...one,elements:needsRetest.elements}]));
+  assert.match(retest[5],/재측정 첨부/);
+  assert.match(retest[6],/보고서 재첨부/);
+}
 const event={periodNo:1,eventType:"SUBSTITUTED",status:"ACTIVE",effectiveDate:"2024-02-20"};
 const original=fixture([ref],{periodEvents:[event]});
 assert.equal(period(history(original),"P1").status,"substituted");

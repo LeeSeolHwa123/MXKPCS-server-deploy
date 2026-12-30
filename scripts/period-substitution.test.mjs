@@ -24,7 +24,7 @@ assert(app.includes('onOpenSubstituteResult={handleOpenSubstituteResult}'), "the
 assert(app.includes('if(measurementId && onOpenSubstituteResult) onOpenSubstituteResult(p,p.substitutionEvent,measurementId);'), "the substitute result button must pass the linked substitute event and measurement ID");
 assert(app.includes('pendingXrfNavigationRef.current={code:substitute.code'), "cross-item navigation must preserve the linked measurement through the item-change reset");
 assert(app.includes('setSelKey(substitute.code);'), "the substitute result button must switch the selected item to the substitute part number");
-assert(app.includes("{p.substitutionEvent ? <>") && app.includes("<ReportLink measurement={latestMeasurement}") && app.includes(": linkedMeasurements.map((measurement,i)=>"), "substitute result navigation must remain available even when a report file name exists");
+assert(app.includes("substitutionMeasurement?[substitutionMeasurement]") && app.includes("<ReportCells measurement={measurement}") && app.includes("{p.substitutionEvent&&("), "substitute result navigation must remain available even when a report file name exists");
 assert(app.includes('setXrfDetailView("analysis")'), "opening a substitute result must return to the measurement analysis view");
 assert(app.includes('id="xrf-selected-measurement-detail"'), "the selected measurement details must expose a stable scroll target");
 assert(app.includes('scrollIntoView({behavior:"smooth",block:"start"})'), "the substitute result button must visibly move to the selected measurement details");

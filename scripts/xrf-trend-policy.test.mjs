@@ -389,7 +389,7 @@ const isoAtMonthOffset=offset=>{
 const recentMonthly=app.buildRollingPeriods(registeredCycleItem("Monthly",isoAtMonthOffset(-1)));
 const olderMonthly=app.buildRollingPeriods(registeredCycleItem("Monthly",isoAtMonthOffset(-36)));
 assert(olderMonthly.length>recentMonthly.length,"Monthly report rows must increase as more cycle periods elapse");
-assert(originalSource.includes('["주기","기준·도래일","측정일","상태","XRF 결과","XRF 보고서 첨부"].map'),"every generated period table must retain the XRF report input column");
+assert(originalSource.includes('["주기","기준·도래일","측정일","상태","XRF 결과","XRF 보고서 첨부","재첨부"]'),"every generated period table must retain the XRF report input column");
 
 const exportDir=path.join(projectRoot,"db_export");
 const exportFiles=await fs.readdir(exportDir).catch(error=>{

@@ -1792,7 +1792,7 @@ const UI_EN_MAP = {
   "XRF 후속조치":"XRF Follow-up","XRF 재측정":"XRF Remeasurement","XRF 결과":"XRF Result",
   "XRF 방식":"XRF Method","XRF 방식 선택":"Select XRF Method","XRF 측정 의뢰":"XRF Measurement Request",
   "XRF 측정 대기":"Awaiting XRF Measurement","XRF 결과 업로드":"Upload XRF Result",
-  "XRF 보고서 첨부":"Attach XRF Report",
+  "XRF 보고서 첨부":"Attach XRF Report","재첨부":"Replace",
   "XRF 원본 업로드":"Upload Original XRF","XRF 원본 파일":"Original XRF File",
   "XRF 측정 ID":"XRF Measurement ID","XRF 원본 보고서":"Original XRF Report",
   "XRF NG 판정":"XRF NG","재측정 후 ?? 판정":"?? After Remeasurement",
@@ -5170,9 +5170,28 @@ function reportActionFor(item,period,attempts=periodMeasurementsOf(item,period))
   return "";
 }
 
-function ReportLink({measurement,lang,allowEdit=false,busy=false,onEdit,period,buttonStyle,inputOverlay}){
+function ReportFileButton({label,context,replace=false,disabled,onChange,children}){
+  const input=useRef(null);
+  const name=context+" · "+label;
+  return <>
+    <button type="button" className="report-file-button" data-report-action={replace?"replace":"upload"}
+      title={name} aria-label={name} disabled={disabled} onClick={()=>input.current?.click()}>
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        {replace?<path d="M20 4v6h-6M20 10a8 8 0 1 0 0 4"/>:
+          <path d="M12 16V3m-6 6 6-6 6 6M4 21h16"/>}
+      </svg>
+      {children}
+    </button>
+    <input ref={input} type="file" hidden aria-label={name} disabled={disabled}
+      accept=".xlsx,.xlsm,.xls,.csv,.json" onChange={onChange}/>
+  </>;
+}
+
+// Resolve the file once for both cells so each action stays paired with its own measurement.
+function ReportCells({measurement,lang,allowEdit,busy,onEdit,period,td,attempt,children}){
   const id=measurement?.id||measurement?.measurementId;
-  const nominal=measurement?.sourceFileName||measurement?.sourceFileId||measurement?.sourceFileUrl;
+  const nominal=id && (measurement.sourceFileName||measurement.sourceFileId||measurement.sourceFileUrl);
   const version=measurement?.sourceVersion||"";
   const [lookup,setLookup]=useState(null);
   const en=lang==="en";
@@ -5185,23 +5204,34 @@ function ReportLink({measurement,lang,allowEdit=false,busy=false,onEdit,period,b
     }
     return ()=>{active=false;};
   },[id,nominal,version,measurement?.sourceFileUrl]);
-  if(!id) return null;
-  const found=lookup?.id===id && lookup.version===version?lookup:null;
+  const found=lookup && lookup.id===id && lookup.version===version?lookup:null;
   const missing=nominal && !measurement.sourceFileUrl && found && !found.failed && !found.source;
   // Resolve through the server to check the configured SharePoint host.
   const loading=nominal && !measurement.sourceFileUrl && !found;
   const hasFile=nominal && !missing;
+  const label=hasFile?(en?"Replace report":"보고서 재첨부"):(en?"Attach original":"원본 첨부");
+  const edit=allowEdit && id && !loading && <ReportFileButton label={label} replace={!!hasFile}
+    context={[periodLabel(period),measurement.date,id].filter(Boolean).join(" · ")} disabled={busy}
+    onChange={e=>onEdit(e,period,measurement)}/>;
+  const cellProps={"data-i18n-skip":"true",onClick:e=>e.stopPropagation()};
   return <>
-    {loading?<span>{en?"Checking…":"확인 중…"}</span>:missing?
-      <span style={{fontSize:10,color:C.text3}}>{en?"Original not linked":"원본 미연결"}</span>:
-      hasFile?<a href={XRF_SHAREPOINT_API+"?openXrfFor="+encodeURIComponent(id)} target="_blank" rel="noopener noreferrer"
-        title={measurement.sourceFileName||id} style={{color:C.blue,fontSize:11,fontWeight:650,textDecoration:"underline",textUnderlineOffset:3}}>
-        {en?"View XRF report":"XRF 보고서 보기"}</a>:null}
-    {allowEdit?<label style={buttonStyle}>
-      {hasFile?(en?"Replace report":"재첨부"):(en?"Attach original":"원본 첨부")}
-      <input aria-label={periodLabel(period)+" "+id+" "+(en?"Replace report":"보고서 재첨부")} type="file" disabled={busy||!!loading}
-        accept=".xlsx,.xlsm,.xls,.csv,.json" style={inputOverlay} onChange={e=>onEdit(e,period,measurement)}/>
-    </label>:!nominal&&<span>—</span>}
+    <td {...cellProps} style={{...td,paddingBlock:3}}>
+      <div style={{display:"grid",justifyItems:"center",gap:4,overflowWrap:"anywhere"}}>
+        {attempt && <span style={{color:C.text3,fontSize:10}}>{attempt} · {measurement.date}</span>}
+        {loading?<span>{en?"Checking…":"확인 중…"}</span>:hasFile?
+          <a href={XRF_SHAREPOINT_API+"?openXrfFor="+encodeURIComponent(id)} target="_blank" rel="noopener noreferrer"
+            title={measurement.sourceFileName||id} style={{color:C.blue,fontSize:11,fontWeight:650,textDecoration:"underline",textUnderlineOffset:3}}>
+            {en?"View XRF report":"XRF 보고서 보기"}</a>:<>
+          {missing&&<span style={{fontSize:10,color:C.text3}}>{en?"Original not linked":"원본 미연결"}</span>}
+          {edit}
+        </>}
+        {children}
+        {!hasFile&&!missing&&!edit&&!children&&<span style={{color:C.text4}}>—</span>}
+      </div>
+    </td>
+    <td {...cellProps} style={{...td,padding:"3px 2px"}}>
+      {hasFile&&edit?edit:<span style={{color:C.text4}}>—</span>}
+    </td>
   </>;
 }
 
@@ -5287,14 +5317,18 @@ function PeriodTable({item, periods, selectedPeriodNum, onSelectPeriod, onOpenSu
   const SR={reference:{c:C.charcoal,bg:C.charcoalBg,l:"기준"},compliant:{c:C.charcoal,bg:C.charcoalBg,l:"이행"},measured:{c:C.charcoal,bg:C.charcoalBg,l:"측정 완료"},early:{c:C.charcoalMd,bg:C.charcoalBg,l:"조기측정"},late:{c:C.redDk,bg:C.redBg,l:"지연측정"},overdue:{c:C.red,bg:C.redBg,l:"미이행"},due_soon:{c:C.red,bg:C.redBg,l:"측정권장"},upcoming:{c:C.text4,bg:C.alt,l:"예정"},substituted:{c:A.slate.tx,bg:A.slate.bg,l:"대체품 사용"}};
   const th={padding:"6px 9px",background:C.bg,border:`1px solid ${C.bd}`,fontWeight:600,color:C.text2,fontSize:10,letterSpacing:.2,textAlign:"center"};
   const td={padding:"7px 9px",borderBottom:`1px solid ${C.bd}`,fontSize:11,verticalAlign:"middle",textAlign:"center"};
-  const inputOverlay={position:"absolute",inset:0,opacity:0,cursor:"pointer",width:"100%",height:"100%"};
+  const headings=en?["Period","Due / reference","Measured","Status","XRF result","Attach XRF Report","Replace"]
+    :["주기","기준·도래일","측정일","상태","XRF 결과","XRF 보고서 첨부","재첨부"];
   return(
     <div className="responsive-table-scroll table-scroll-medium" role="region" aria-label="주기별 이행 현황 표" tabIndex={0}>
-      <table style={{width:"100%",minWidth:0,maxWidth:"100%",borderCollapse:"collapse",tableLayout:"fixed"}}>
+      <table style={{width:"100%",minWidth:640,maxWidth:"100%",borderCollapse:"collapse",tableLayout:"fixed"}}>
         <colgroup>
-          <col style={{width:"10%"}}/><col style={{width:"17%"}}/><col style={{width:"20%"}}/><col style={{width:"14%"}}/><col style={{width:"14%"}}/><col style={{width:"25%"}}/>
+          <col style={{width:"10%"}}/><col style={{width:"18%"}}/><col/>
+          <col style={{width:"15%"}}/><col style={{width:"15%"}}/><col style={{width:"17%"}}/><col style={{width:en?54:44}}/>
         </colgroup>
-        <thead><tr>{["주기","기준·도래일","측정일","상태","XRF 결과","XRF 보고서 첨부"].map(h=><th key={h} style={th}>{h}</th>)}</tr></thead>
+        <thead data-i18n-skip="true"><tr>{headings.map((h,i)=>
+          <th key={h} scope="col" style={i===5?{...th,borderRight:0}:i===6?{...th,borderLeft:0,paddingInline:2,whiteSpace:"nowrap"}:th}>{h}</th>
+        )}</tr></thead>
         <tbody>
           {periods?.map(p=>{
             const st=normStatus(p.status);
@@ -5308,25 +5342,28 @@ function PeriodTable({item, periods, selectedPeriodNum, onSelectPeriod, onOpenSu
             const xrfResult=latestMeasurement?measurementXrfResult(latestMeasurement):"";
             const action=onUpload && reportActionFor(item,p,linkedMeasurements);
             const canEdit=onRevise && canReceiveXrfMeasurement(item) && !item.__readOnlyFixture && !p.substitutionEvent;
-            return(
-              <tr key={p.num} onClick={canClick?()=>onSelectPeriod(p.num):undefined}
+            const entries=linkedMeasurements.length?linkedMeasurements:[null];
+            return entries.map((measurement,i)=>(
+              <tr key={p.num+"|"+(measurement?.id||measurement?.measurementId||"empty")} onClick={canClick?()=>onSelectPeriod(p.num):undefined}
                 style={{background:isSel?C.charcoalBg:(["overdue","late"].includes(st)?C.redBg:"transparent"),cursor:canClick?"pointer":"default",outline:isSel?`1px solid ${C.red}`:"none",outlineOffset:-1}}>
-                <td style={{...td,fontWeight:isSel?700:550,color:C.text1}}>{periodLabel(p)}{isSel&&<span style={{color:C.red,marginLeft:5,fontSize:8}}>●</span>}</td>
-                <td style={{...td,color:C.text2,fontSize:11,fontWeight:400}}><AutoFitText value={periodPointDate(p)||"—"} baseFontSize={11} minFontSize={7} align="center" style={{color:C.text2,fontWeight:400}}/></td>
-                <td style={{...td,fontWeight:p.measured?550:450,color:p.measured?C.text1:C.text3}}>
-                  <AutoFitText value={`${periodMeasuredText(p)}${p.daysOver>0?` (+${p.daysOver}일)`:""}`} baseFontSize={11} minFontSize={7} align="center" style={{color:p.measured?C.text1:C.text3,fontWeight:p.measured?550:450}}/>
-                </td>
-                <td style={td}><span style={{fontSize:10,fontWeight:600,color:meta.c,background:meta.bg,padding:"3px 7px",borderRadius:6,border:`1px solid ${C.bd}`,whiteSpace:"nowrap"}}>{meta.l}</span></td>
-                <td style={td}>{xrfResult?(
-                  <div style={{display:"flex",flexDirection:"column",alignItems:"center",gap:3,minWidth:0}}>
-                    {p.substitutionEvent&&<span data-i18n-skip="true" title={p.substitutionEvent.substituteItemName||p.substitutionEvent.substitutePartNumber} style={{fontSize:9,color:C.text3,fontWeight:650,whiteSpace:"nowrap"}}>{p.substitutionEvent.substitutePartNumber||"대체품"}</span>}
-                    <Chip v={displayXrfText(xrfResult)} small result/>
-                  </div>
-                ):<span style={{fontSize:11,color:C.text4}}>—</span>}</td>
-                <td style={td} onClick={e=>e.stopPropagation()}>
-                  <div data-i18n-skip="true" style={{display:"grid",justifyItems:"center",gap:6}}>
-                    {p.substitutionEvent ? <>
-                      <ReportLink measurement={latestMeasurement} lang={lang}/>
+                {i===0&&<>
+                  <td rowSpan={entries.length} style={{...td,fontWeight:isSel?700:550,color:C.text1}}>{periodLabel(p)}{isSel&&<span style={{color:C.red,marginLeft:5,fontSize:8}}>●</span>}</td>
+                  <td rowSpan={entries.length} style={{...td,color:C.text2,fontSize:11,fontWeight:400}}><AutoFitText value={periodPointDate(p)||"—"} baseFontSize={11} minFontSize={7} align="center" style={{color:C.text2,fontWeight:400}}/></td>
+                  <td rowSpan={entries.length} style={{...td,fontWeight:p.measured?550:450,color:p.measured?C.text1:C.text3}}>
+                    <AutoFitText value={`${periodMeasuredText(p)}${p.daysOver>0?` (+${p.daysOver}일)`:""}`} baseFontSize={11} minFontSize={7} align="center" style={{color:p.measured?C.text1:C.text3,fontWeight:p.measured?550:450}}/>
+                  </td>
+                  <td rowSpan={entries.length} style={td}><span style={{fontSize:10,fontWeight:600,color:meta.c,background:meta.bg,padding:"3px 7px",borderRadius:6,border:`1px solid ${C.bd}`,whiteSpace:"nowrap"}}>{meta.l}</span></td>
+                  <td rowSpan={entries.length} style={td}>{xrfResult?(
+                    <div style={{display:"flex",flexDirection:"column",alignItems:"center",gap:3,minWidth:0}}>
+                      {p.substitutionEvent&&<span data-i18n-skip="true" title={p.substitutionEvent.substituteItemName||p.substitutionEvent.substitutePartNumber} style={{fontSize:9,color:C.text3,fontWeight:650,whiteSpace:"nowrap"}}>{p.substitutionEvent.substitutePartNumber||"대체품"}</span>}
+                      <Chip v={displayXrfText(xrfResult)} small result/>
+                    </div>
+                  ):<span style={{fontSize:11,color:C.text4}}>—</span>}</td>
+                </>}
+                <ReportCells measurement={measurement} attempt={entries.length>1?i+1:null} td={td} lang={lang}
+                  allowEdit={canEdit} onEdit={onRevise} busy={busy} period={p}>
+                  {i===entries.length-1 && (p.substitutionEvent || action || stateMatches) ? <>
+                    {p.substitutionEvent&&(
                       <button type="button" onClick={()=>{
                         const measurementId=latestMeasurement?.id||latestMeasurement?.measurementId||p.substitutionEvent?.linkedMeasurementId||null;
                         if(measurementId && onOpenSubstituteResult) onOpenSubstituteResult(p,p.substitutionEvent,measurementId);
@@ -5334,25 +5371,18 @@ function PeriodTable({item, periods, selectedPeriodNum, onSelectPeriod, onOpenSu
                       }} title={periodSubstitutionNotice(p,p.substitutionEvent,item,lang)||"대체품 측정 상세"} style={buttonStyle}>
                         {p.substitutionEvent.substitutePartNumber||"대체품"} {en?"View Result":"결과 보기"}
                       </button>
-                    </> : linkedMeasurements.map((measurement,i)=>{
-                      return <div key={measurement.id||measurement.measurementId} style={{display:"flex",justifyContent:"center",alignItems:"center",flexWrap:"wrap",gap:6}}>
-                        {linkedMeasurements.length>1&&<span style={{color:C.text3,fontSize:10}}>{i+1} · {measurement.date}</span>}
-                        <ReportLink measurement={measurement} lang={lang} allowEdit={canEdit} onEdit={onRevise} busy={busy} period={p} buttonStyle={buttonStyle} inputOverlay={inputOverlay}/>
-                      </div>;
-                    })}
-                    {action&&<label style={buttonStyle}>
-                      {action==="retest"?(en?"Attach retest":"재측정 첨부"):action==="additional"?(en?"Add measurement":"추가 측정"):(en?"Attach XRF Report":"XRF 보고서 첨부")}
-                      <input aria-label={periodLabel(p)+" "+(en?"Attach XRF Report":"XRF 보고서 첨부")} type="file" disabled={busy}
-                        accept=".xlsx,.xlsm,.xls,.csv,.json" onChange={e=>onUpload(e,p)} style={inputOverlay}/>
-                    </label>}
-                    {!action&&!linkedMeasurements.length&&!p.substitutionEvent&&<span style={{color:C.text4}}>—</span>}
+                    )}
+                    {action&&<ReportFileButton context={periodLabel(p)} disabled={busy} onChange={e=>onUpload(e,p)}
+                      label={action==="retest"?(en?"Attach retest":"재측정 첨부"):action==="additional"?(en?"Add measurement":"추가 측정"):(en?"Attach XRF Report":"XRF 보고서 첨부")}>
+                      {action==="retest"?(en?"Retest":"재측정"):action==="additional"?(en?"Add":"추가 측정"):null}
+                    </ReportFileButton>}
                     {stateMatches&&<span role={uploadState.error?"alert":"status"} style={{fontSize:10,color:uploadState.error?C.red:C.text3,overflowWrap:"anywhere"}}>
                       {uploadState.error ? `${uploadState.fileName||""}: ${uploadState.error}` : (uploadState.saved?(en?"Saved":"저장 완료"):(en?"Reading…":"읽는 중…"))}
                     </span>}
-                  </div>
-                </td>
+                  </>:null}
+                </ReportCells>
               </tr>
-            );
+            ));
           })}
         </tbody>
       </table>
@@ -8731,7 +8761,7 @@ function SampleLabelTab({items:operational,buckets,lang="ko",inp,filtered=[],sel
       <div style={{...panel,flex:"0 1 auto",padding:16,maxWidth:"100%"}}>
         <div style={{display:"flex",alignItems:"center",gap:12,marginBottom:12}}>
           <div><div style={T.cardTitle}>{t("A4 미리보기","A4 preview")}</div>
-            <div style={{fontSize:11,color:C.text3,marginTop:3}}>{t(`프린텍 V8510 · 65칸 (38.1 × 21.08mm) · ${pageCount}장 · 빈칸 ${pageCount*SAMPLE_LABELS_PER_PAGE-picked.length}개`,`Printec V8510 · 65-up (38.1 × 21.08 mm) · ${pageCount} sheet(s) · ${pageCount*SAMPLE_LABELS_PER_PAGE-picked.length} blank`)}</div></div>
+            <div style={{fontSize:11,color:C.text3,marginTop:3}}>{t(`65칸 (38.1 × 21.08mm) · ${pageCount}장 · 빈칸 ${pageCount*SAMPLE_LABELS_PER_PAGE-picked.length}개`,`65-up (38.1 × 21.08 mm) · ${pageCount} sheet(s) · ${pageCount*SAMPLE_LABELS_PER_PAGE-picked.length} blank`)}</div></div>
           <button type="button" data-label-print="1" disabled={!canPrint} onClick={print} style={{...toolButton,marginLeft:"auto",padding:"0 18px",background:C.charcoalDk,borderColor:C.charcoalDk,color:"#fff",fontSize:12,opacity:canPrint?1:.45}}>{t("인쇄 / PDF 저장","Print / Save PDF")}</button>
         </div>
         <div style={{width:794*previewScale,maxWidth:"100%",height:Math.min(1123*previewScale,700),overflow:"auto",border:`1px solid ${C.bd2}`,background:"#fff"}}>
@@ -8744,7 +8774,6 @@ function SampleLabelTab({items:operational,buckets,lang="ko",inp,filtered=[],sel
           {[["x",t("오른쪽으로","Right")],["y",t("아래로","Down")]].map(([axis,label])=><label key={axis} style={{display:"inline-flex",alignItems:"center",gap:6}}>{label}
             <input type="number" data-label-offset={axis} step=".5" min={-SAMPLE_LABEL_OFFSET_MAX} max={SAMPLE_LABEL_OFFSET_MAX} defaultValue={offset[axis]} onChange={event=>changeOffset(axis,event.target.value)} onBlur={event=>{event.target.value=String(offset[axis]);}} style={{...inp,width:62,height:32,padding:"0 8px",boxSizing:"border-box"}}/>mm</label>)}
         </div>
-        <div style={{fontSize:11,color:C.text3,marginTop:8,maxWidth:794*previewScale,lineHeight:1.6}}>{t("A4 · 배율 100% · 단면으로 인쇄하세요. 처음에는 테두리를 켜고 일반 A4에 인쇄해 라벨지와 겹쳐 본 뒤, 어긋난 만큼 위치를 옮기세요. 왼쪽·위쪽은 음수로 입력합니다.","Print on A4 at 100%, single-sided. First test with borders on plain paper, hold it against the label sheet, and shift as needed. Use negative values for left or up.")}</div>
       </div>
     </div>
   </div>;
@@ -11591,6 +11620,16 @@ export default function App(){
           word-break:normal !important;
         }
         .app-root table { font-variant-numeric:tabular-nums; }
+        .app-root .report-file-button{
+          display:inline-flex;align-items:center;justify-content:center;gap:4px;
+          min-width:32px;min-height:32px;padding:5px 6px;box-sizing:border-box;
+          border-radius:6px;border:0;background:transparent;color:${C.charcoalMd};vertical-align:middle;
+          font:inherit;font-weight:600;cursor:pointer;
+        }
+        .report-file-button:hover:not(:disabled){background:#ECEFF2}
+        .report-file-button:focus-visible{outline:2px solid ${C.blue};outline-offset:-2px}
+        .report-file-button:disabled{cursor:wait;opacity:.5}
+        @media (pointer:coarse){.app-root .report-file-button{min-height:40px;min-width:40px}}
         .responsive-table-scroll{
           width:100%;
           max-width:100%;
