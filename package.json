@@ -1,13 +1,14 @@
 {
   "name": "mxkpcs",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "dev:local": "node scripts/local-vercel-dev.mjs",
     "build": "vite build",
     "preview": "vite preview",
+    "start": "node server.js",
     "test:followup": "node scripts/followup-policy.test.mjs",
     "test:history": "node scripts/measurement-history.test.mjs",
     "test:labels": "node scripts/sample-label.test.mjs",

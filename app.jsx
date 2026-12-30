@@ -7554,7 +7554,7 @@ const SPLASH_BG     = `linear-gradient(180deg, ${SPLASH_BG_TOP} 0%, ${SPLASH_BG_
 const SPLASH_DIM   = "rgba(255,255,255,.74)";
 const SPLASH_DIM_2 = "rgba(255,255,255,.55)";
 const SPLASH_LINE  = "rgba(255,255,255,.12)";
-const APP_VERSION=typeof __APP_VERSION__==="string"?__APP_VERSION__:"1.0.0";
+const APP_VERSION=typeof __APP_VERSION__==="string"?__APP_VERSION__:"2.0.0";
 
 function SplashIcon({name}){
   const p={fill:"none",stroke:"currentColor",strokeWidth:1.5,
@@ -7739,7 +7739,7 @@ function SplashScreen({onSelectTab, lang="ko", onLang, developer="SHLee", depart
               letterSpacing:"-2.5px",lineHeight:1,color:"#fff"}}>
               MXK<span style={{color:C.red}}>PCS</span>
             </h1>
-            <span className="mxk-splash-version">Version {APP_VERSION}</span>
+            <span className="mxk-splash-version">Version {APP_VERSION.replace(/^(\d+\.\d+)\.0$/,"$1")}</span>
           </div>
           <div className="mxk-splash-subtitle" data-i18n-skip="true" style={{marginTop:"clamp(9px,1.5dvh,15px)",fontSize:"clamp(20px,2vw,27px)",
             fontWeight:500,letterSpacing:"-.2px",color:"rgba(255,255,255,.9)"}}>Product Compliance System</div>

@@ -46,3 +46,8 @@
 - 12월 30일 시료 라벨 및 보고서 재첨부 버전이 이미 설치된 서버는 같은 배포 경로의 `app.jsx`를 교체하고 `npm run build`로 생성한 `dist/` 전체를 적용한다. 이 수정에는 API, 의존성, DB 변경이 없다.
 - 12월 29일 서버 배포본에서 올릴 때는 `app.jsx`, `api/xrf-sharepoint.js`, `lib/xrf-identity.js`, `lib/xrf-import.js`, `lib/xrf-input.js`, `lib/xrf-revision.js`, `package.json`, `package-lock.json`을 함께 적용한다. 11월 3일 사내 서버 기본 브랜치에서 올릴 때는 `index.html`과 `vite.config.js`도 포함한다.
 - 이전 소스와 빌드 결과를 백업한다. 기존 `server.js`, 환경 설정과 인증값, 데이터 및 보고서 경로를 보존한다. 기존 서버에서 별도로 수정한 파일은 차이를 먼저 확인한다. 구버전에서 올리는 경우 배포용 환경 변수와 목록 매핑을 확인하고 별도 빌드 폴더에서 `npm ci`와 `npm run build`를 실행한다. 빌드 결과와 API를 함께 반영하고 기존 방식으로 Node 서비스를 재시작한다. 이전 화면은 새로고침한다.
+
+### 버전 2.0
+
+- 홈 화면 표기를 Version 2.0으로 변경했다. 패키지 버전은 2.0.0이다.
+- 사내 서버의 기존 npm start 명령을 유지한다.
